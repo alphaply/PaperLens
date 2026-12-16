@@ -13,6 +13,10 @@ interface PaperItem {
   key: string;
   libraryID: number;
   parentID?: number;
+  isAttachment?(): boolean;
+  isPDFAttachment?(): boolean;
+  attachmentFilename?: string;
+  attachmentContentType?: string;
   library: { libraryType: string };
   deleted: boolean;
   isRegularItem(): boolean;

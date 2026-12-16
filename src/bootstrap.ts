@@ -1,6 +1,6 @@
-import { batch, detail } from "./batch";
+import { batch, detachTask, detail, progress } from "./batch";
 import { listeners, openSettings } from "./config";
-import { translation } from "./library";
+import { columnTitle } from "./library";
 import { preferences } from "./preferences";
 import { Readers } from "./reader";
 import { Runtime } from "./runtime";
@@ -61,6 +61,7 @@ function detach(host: HTMLElement) {
 }
 function onMainWindowUnload({ window }: Main) {
   const doc = window.document;
+  detachTask(doc);
   for (const host of mounted.keys()) if (host.ownerDocument === doc) detach(host);
   doc.getElementById("paperlens-fluent")?.remove();
   doc.querySelectorAll(".pl-overlay").forEach((node) => node.remove());
@@ -92,8 +93,7 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
       label: "中文标题",
       flex: 2,
       zoteroPersist: ["width", "hidden", "sortDirection"],
-      dataProvider: (item: PaperItem) =>
-        item.isRegularItem() ? translation(item.getField("extra") || "", "title") : "",
+      dataProvider: columnTitle,
     });
     if (!column) throw Error("PaperLens column registration failed");
     cleanup.push(() => Zotero.ItemTreeManager.unregisterColumn(column));
@@ -114,6 +114,11 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
           icon,
           menus: [
             ...commands,
+            {
+              menuType: "menuitem",
+              l10nID: "paperlens-progress",
+              onCommand: (event: Event) => progress(app, (event.target as Element).ownerDocument),
+            },
             { menuType: "menuitem", l10nID: "paperlens-settings", onCommand: openSettings },
           ],
         },

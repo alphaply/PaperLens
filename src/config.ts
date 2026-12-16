@@ -33,7 +33,7 @@ export function settings(): Settings {
 export const listeners = new Set<() => void>();
 export function writeSettings(config: Settings) {
   const profiles = config.profiles.map(
-    ({ id, name, model, baseURL, vision, tools, effort, effortEnabled, price }) => ({
+    ({ id, name, model, baseURL, vision, tools, effort, effortEnabled, contextWindow, price }) => ({
       id,
       name,
       model,
@@ -42,6 +42,7 @@ export function writeSettings(config: Settings) {
       tools,
       effort,
       effortEnabled,
+      contextWindow,
       price,
     }),
   );

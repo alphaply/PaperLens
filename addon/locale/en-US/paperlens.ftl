@@ -8,5 +8,7 @@ paperlens-title =
     .label = Translate missing titles
 paperlens-abstract =
     .label = Translate missing abstracts
+paperlens-progress =
+    .label = Translation progress
 paperlens-settings =
     .label = Models and usage

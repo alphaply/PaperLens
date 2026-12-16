@@ -1,5 +1,5 @@
 import { AIError, check, endpoint, getJSON } from "./transport";
-import { object, type Dict, type Price, type Profile, type Usage } from "./types";
+import { object, validWindow, type Dict, type Price, type Profile, type Usage } from "./types";
 
 function amount(value: unknown): number | undefined {
   if (typeof value === "string" && /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) value = Number(value);
@@ -16,6 +16,7 @@ function price(input: unknown, output: unknown, cached: unknown, source: string,
 }
 
 type Model = {
+  contextWindow?: number;
   id: string;
   price?: Price;
   name?: string;
@@ -26,6 +27,11 @@ type Model = {
 
 function describeModel(id: string, item: Dict): Model {
   const model: Model = { id };
+  for (const n of [item.context_length, item.context_window, item.max_context_length, item.max_model_len,
+    object(item.top_provider) && item.top_provider.context_length]) {
+    const value = typeof n === "string" && /^\d+$/.test(n) ? Number(n) : n;
+    if (validWindow(value)) { model.contextWindow = value; break; }
+  }
   const name = typeof item.display_name === "string" && item.display_name.trim();
   if (name) model.name = name;
 

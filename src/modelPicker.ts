@@ -8,6 +8,7 @@ function capabilities(item: Model) {
   if (item.vision !== undefined) parts.push(item.vision ? "图片" : "无图片");
   if (item.tools !== undefined) parts.push(item.tools ? "工具" : "无工具");
   if (item.efforts?.length) parts.push("Effort");
+  if (item.contextWindow) parts.push(item.contextWindow + " tokens");
   return parts.join(" · ");
 }
 

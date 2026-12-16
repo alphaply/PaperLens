@@ -75,6 +75,31 @@ function mount(t: TestContext) {
   return { get, click, edit, runtime, saved: () => config, window };
 }
 
+test("联网搜索保留模型草稿，使用原生密码框，获取窗口并允许手动覆盖", async (t) => {
+  const { runtime, click, get, edit, saved } = mount(t);
+  assert.equal(get("#pl-api-key").type, "password");
+  assert.equal(get(".pl-eye"), null);
+  runtime.models = async () => [{ id: "one", contextWindow: 65536, price }];
+  click("获取模型");
+  await tick();
+  assert.equal(get("#pl-context-window").value, "65536");
+  edit("#pl-context-window", "8192");
+  click("联网搜索");
+  assert.equal(get("#pl-panel-search").hidden, false);
+  assert.equal(get('[aria-label="Tavily API Key"]').type, "password");
+  assert.equal(get('[aria-label="Exa API Key"]').type, "password");
+  click("返回模型设置");
+  assert.equal(get("#pl-context-window").value, "8192");
+  click("保存配置");
+  await tick();
+  assert.equal(saved().profiles[0].contextWindow, 8192);
+  edit("#pl-context-window", "4.5");
+  click("保存配置");
+  await tick();
+  assert.match(get("#pl-panel-models").textContent!, /须为/);
+  assert.equal(saved().profiles[0].contextWindow, 8192);
+});
+
 test("tabs keep drafts, Effort presets stay single and custom text stays editable", async (t) => {
   const { get, click, edit, saved, window } = mount(t);
   const custom = get("#pl-custom-effort");

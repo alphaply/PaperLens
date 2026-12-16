@@ -1,3 +1,4 @@
+import { cancellable, check } from "./ai/transport";
 import { Notice } from "./config";
 import { button, el, imeGuard, overlay, row, status } from "./ui";
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -39,53 +40,187 @@ export function geometry(width: number, height: number, rect: Rect, limit: numbe
     transform: [1, 0, 0, 1, -width * x * scale, -height * y * scale],
   };
 }
-// Isolate reader internals here. Keep the selected PDF and physical page fixed during preview.
-export async function currentPage(reader: ReaderHost) {
-  const internal = reader._internalReader;
-  const view = internal?._lastView ?? internal?._primaryView;
-  const frame = view?._iframeWindow;
-  const app = frame?.PDFViewerApplication;
-  const pdf = app?.pdfDocument;
-  const viewer = app?.pdfViewer;
-  if (!pdf || !viewer) throw new Notice("当前 PDF 尚未就绪，请等页面载入或改用选文。");
-  const pageIndex = viewer.currentPageNumber - 1;
-  const label = view._getPageLabel?.(pageIndex) || viewer.currentPageLabel || undefined;
-  const rotation = viewer.pagesRotation || 0;
-  const page = await pdf.getPage(pageIndex + 1);
-  const angle = ((page.rotate || 0) + rotation + 360) % 360;
-  // PDF.js runs in a content frame. Only cross the compartment with plain
-  // serializable options, retaining the native viewport and canvas objects.
-  const inFrame = (value: object) => {
-    if (typeof Components === "undefined" || !Components.utils?.cloneInto) return value;
-    const copy = Components.utils.cloneInto(value, frame);
-    return Components.utils.waiveXrays(copy);
-  };
-  const viewport = page.getViewport(inFrame({ scale: 1, rotation: angle }));
-  async function render(signal: AbortSignal, rect?: Rect, limit = 2200): Promise<ImagePart> {
-    if (signal.aborted || app.pdfDocument !== pdf) throw new Notice("页面已关闭或替换，请重新选择。");
-    const g = geometry(viewport.width, viewport.height, rect ?? full, limit);
-    const canvas = frame.document.createElement("canvas") as HTMLCanvasElement;
-    canvas.width = g.width;
-    canvas.height = g.height;
-    const options = inFrame({ transform: g.transform, background: "white" });
-    Object.assign(options, {
-      canvasContext: canvas.getContext("2d"),
-      viewport: page.getViewport(inFrame({ scale: g.scale, rotation: angle })),
-    });
-    const task = page.render(options);
-    const cancel = () => task.cancel();
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      await task.promise;
-      const url = canvas.toDataURL("image/jpeg", 0.94);
-      if (!url.startsWith("data:image/jpeg;")) throw new Notice("无法导出页面图。");
-      return { url, pageIndex, label, rect };
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      canvas.width = canvas.height = 0;
-    }
+// Zotero 10: the active view can be a reading-mode overlay. PDF.js lives
+// inside the corresponding base split, in a second content compartment.
+const unwrap = (v: any) => {
+  if (!v) return v;
+  if (typeof Components !== "undefined" && Components.utils?.waiveXrays)
+    return Components.utils.waiveXrays(v);
+  return v.wrappedJSObject ?? v;
+};
+export function locatePDF(reader: ReaderHost) {
+  const internal = unwrap(reader._internalReader);
+  const base = internal?._lastViewPrimary === false ? internal._secondaryView : internal?._primaryView;
+  for (const candidate of [internal?._lastView, base, internal?._primaryView]) {
+    const view = unwrap(candidate);
+    const frame = unwrap(view?._iframeWindow ?? view?._iframe?.contentWindow);
+    const app = frame?.PDFViewerApplication;
+    if (app?.pdfDocument && app.pdfViewer)
+      return { frame, view, app, pdf: app.pdfDocument, viewer: app.pdfViewer };
   }
-  return { pageIndex, label, render };
+}
+export function documentGuard(reader: ReaderHost) {
+  const id = reader.itemID;
+  const initial = locatePDF(reader);
+  return () => {
+    if (reader.itemID !== id || initial?.pdf !== locatePDF(reader)?.pdf)
+      throw new Notice("附件或 PDF 已切换，已停止。");
+  };
+}
+export async function bounded<T>(work: Promise<T>, signal: AbortSignal, ms = 6000) {
+  check(signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Notice("读取页面超时。")), ms);
+  });
+  try {
+    return await cancellable(Promise.race([work, deadline]), signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export function openPDF(reader: ReaderHost) {
+  const ref = locatePDF(reader);
+  if (!ref) throw new Notice("当前 PDF 尚未就绪，请等页面载入或改用选文。");
+  const { frame, view, app, pdf, viewer } = ref;
+  const id = reader.itemID;
+  const pageIndex = viewer.currentPageNumber - 1;
+  const count = Number(pdf.numPages ?? viewer.pagesCount ?? pageIndex + 1);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0 || !Number.isSafeInteger(count) || count <= pageIndex)
+    throw new Notice("无法确定当前 PDF 页码。");
+  const rotation = viewer.pagesRotation || 0;
+  function verify(signal: AbortSignal) {
+    check(signal);
+    if (reader.itemID !== id || app.pdfDocument !== pdf || locatePDF(reader)?.pdf !== pdf)
+      throw new Notice("附件或 PDF 已切换，已停止。");
+  }
+  function source(index: number): Source {
+    if (!Number.isInteger(index) || index < 0 || index >= count) throw new Notice("页码超出 PDF 范围。");
+    let label: string | undefined;
+    try {
+      label =
+        view._getPageLabel?.(index) ||
+        viewer.getPageView?.(index)?.pageLabel ||
+        (index === viewer.currentPageNumber - 1 ? viewer.currentPageLabel : undefined);
+    } catch {
+      /* Physical page numbers remain available without labels. */
+    }
+    return { pageIndex: index, label: typeof label === "string" ? label.slice(0, 48) : undefined };
+  }
+  // Cross only plain options via cloneInto. Native canvases, contexts and
+  // PDFPageViewport objects must stay in the PDF.js frame, including after await.
+  function options(data: object): any {
+    if (typeof Components === "undefined" || !Components.utils?.cloneInto) return data;
+    return unwrap(Components.utils.cloneInto(data, frame));
+  }
+  async function getPage(index: number, signal: AbortSignal) {
+    verify(signal);
+    const meta = source(index);
+    const page = unwrap(await bounded(pdf.getPage(index + 1), signal));
+    verify(signal);
+    async function render(signal: AbortSignal, rect?: Rect, limit = 2200): Promise<ImagePart> {
+      verify(signal);
+      const angle = ((page.rotate || 0) + rotation + 360) % 360;
+      const viewport = (scale: number) => unwrap(page.getViewport(options({ scale, rotation: angle })));
+      const base = viewport(1);
+      const g = geometry(base.width, base.height, rect ?? full, limit);
+      const canvas = unwrap(frame.document.createElement("canvas")) as HTMLCanvasElement;
+      canvas.width = g.width;
+      canvas.height = g.height;
+      let task: any;
+      try {
+        const ctx = unwrap(canvas.getContext("2d"));
+        if (!ctx) throw new Notice("无法创建页面画布。");
+        const args = options({ transform: g.transform, background: "white" });
+        args.canvas = canvas;
+        args.canvasContext = ctx;
+        args.viewport = viewport(g.scale);
+        try {
+          task = unwrap(page.render(args));
+          await bounded(task.promise, signal, 12000);
+        } catch {
+          try {
+            task?.cancel?.();
+          } catch {
+            /* already released */
+          }
+          verify(signal);
+          // If PDF.js rejected offscreen rendering, reuse only the fully
+          // rendered canvas of this physical page. Use bitmap, not CSS pixels.
+          const live = viewer.getPageView?.(index);
+          const bitmap = live?.canvas;
+          if (
+            !bitmap?.width ||
+            !bitmap.height ||
+            live.renderingState !== 3 ||
+            (viewer.pagesRotation || 0) !== rotation ||
+            (live.pdfPage && live.pdfPage !== page)
+          )
+            throw new Notice("页面渲染失败，请等目标页显示完整后再试。");
+          const { x, y, w, h } = rect ?? full;
+          ctx.drawImage(
+            bitmap,
+            bitmap.width * x,
+            bitmap.height * y,
+            bitmap.width * w,
+            bitmap.height * h,
+            0,
+            0,
+            g.width,
+            g.height,
+          );
+        }
+        verify(signal);
+        const url = canvas.toDataURL("image/jpeg", 0.92);
+        if (!url.startsWith("data:image/jpeg;") || url.length > 16_000_000)
+          throw new Notice("页面图过大或无法导出，请框选。");
+        return { ...meta, url, rect };
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    }
+    return { ...meta, page, render };
+  }
+  async function text(index: number, signal: AbortSignal): Promise<string> {
+    verify(signal);
+    source(index);
+    let result = "";
+    if (pdf.getPageData || view._pdfPages?.[index]?.chars) {
+      try {
+        const data = view._pdfPages?.[index]?.chars
+          ? view._pdfPages[index]
+          : unwrap(await bounded(pdf.getPageData(options({ pageIndex: index })), signal, 2200));
+        verify(signal);
+        const chars = data?.chars;
+        for (let i = 0; i < Math.min(chars?.length ?? 0, 24000) && result.length < 24000; i++) {
+          const ch = chars[i];
+          if (typeof ch.u === "string")
+            result += ch.u + (ch.paragraphBreakAfter || ch.lineBreakAfter ? "\n" : ch.spaceAfter ? " " : "");
+        }
+      } catch {
+        verify(signal);
+      }
+    }
+    if (!result.trim()) {
+      const { page } = await getPage(index, signal);
+      const data = unwrap(await bounded(page.getTextContent(), signal, 2500));
+      verify(signal);
+      for (let i = 0; i < Math.min(data.items.length, 24000) && result.length < 24000; i++) {
+        const part = data.items[i];
+        if (typeof part.str === "string") result += part.str + (part.hasEOL ? "\n" : " ");
+      }
+    }
+    return result
+      .slice(0, 24000)
+      .replace(/[\x00-\x08\x0b-\x1f]+/g, " ")
+      .replace(/[ \t]+/g, " ")
+      .trim();
+  }
+  return { pageIndex, count, getPage, text, source, verify };
+}
+export async function currentPage(reader: ReaderHost, signal = new AbortController().signal) {
+  const pdf = openPDF(reader);
+  return pdf.getPage(pdf.pageIndex, signal);
 }
 export function preview(
   doc: Document,
@@ -93,6 +228,7 @@ export function preview(
   signal: AbortSignal,
   crop = false,
 ): Promise<Rect | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const { outer, box } = overlay(doc, pageName(image));
     const stage = el(box, "div");

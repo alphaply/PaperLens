@@ -26,7 +26,9 @@ function rememberedConnection() {
   try {
     const raw = Zotero.Prefs.get(connectionKey, true);
     if (!raw) return;
-    const { baseURL, username } = JSON.parse(raw);
+    const data = JSON.parse(raw);
+    if (Object.keys(data).some(k => k !== "baseURL" && k !== "username")) return;
+    const { baseURL, username } = data;
     return connectionInfo(baseURL, username);
   } catch {
     return;
@@ -134,6 +136,7 @@ function showDiff(parent: HTMLElement, local: SyncSettings, other: SyncSettings 
     return [
       (index === 0 ? "主配置" : "第 " + (index + 1) + " 项") + " · " + p.name + " (" + p.id + ")",
       p.model, p.baseURL, "图片" + flag(p.vision) + " · 工具" + flag(p.tools),
+      "上下文 " + (p.contextWindow ?? "默认 32768") + " tokens",
       "Effort " + flag(p.effortEnabled) + " · " + (p.effort || "跟随模型"),
     ].join("\n");
   };
@@ -168,6 +171,8 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
     return box;
   }
   const url = field("父目录 URL", "https://dav.example/users/name/", saved?.baseURL);
+  const danger = el(controls, "div", "", "pl-risk pl-error");
+  danger.setAttribute("role","alert");
   const user = field("用户名", "WebDAV 用户名", saved?.username);
   const password = field("密码", "仅本次使用，不保存", "", "password");
   const rememberLabel = el(controls, "label", "", "pl-dav-check pl-dav-remember");
@@ -221,7 +226,7 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
   el(help, "summary", "同步范围与连接说明");
   const destination = el(help, "div", "", "pl-text pl-meta");
   el(help, "div", "填写已有父目录，首次可创建 PaperLens 子目录。修改地址或用户名会清空密码。", "pl-meta");
-  el(help, "div", "同步模型名称、ID、地址、能力、Effort 和任务分工。单价、对话、图片、缓存和统计留在本机，不改动文库或附件同步。", "pl-meta");
+  el(help, "div", "同步模型名称、ID、地址、能力、上下文窗口、Effort 和任务分工。单价、对话、图片、缓存和统计留在本机，不改动文库或附件同步。", "pl-meta");
   el(help, "div", "测试和预览只读。拉取前自动备份。上传前会创建并删除临时文件以验证条件写入，验证失败则只读，中断可能留下临时文件。", "pl-meta");
   let active: AbortController | undefined;
   let probeFailed = false;
@@ -253,7 +258,11 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
     }
   }
   remember.onchange = saveConnection;
-  url.onchange = user.onchange = () => { if (remember.checked) saveConnection(); };
+  let previousTarget = [url.value, user.value];
+  url.onchange = user.onchange = () => {
+    if (previousTarget[0] !== url.value || previousTarget[1] !== user.value) edit(true);
+    if (remember.checked) saveConnection();
+  };
   function connect() {
     if (remember.checked) saveConnection();
     if (!password.value) throw new SyncError("credentials");
@@ -279,13 +288,17 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
     active?.abort();
     clear();
     probeFailed = false;
-    if (clearPassword) password.value = "";
+    if (clearPassword) {
+      password.value = "";
+      previousTarget = [url.value,user.value];
+    }
+    danger.textContent = /^http:\/\//i.test(url.value.trim()) ? "HTTP 明文传输，用户名、密码和配置可能被窃取或篡改。建议改用 HTTPS。" : "";
     connectionNote.textContent = "";
     note.textContent = "";
     try {
       destination.textContent = "完整路径 · " + parentURL() + file;
     } catch {
-      destination.textContent = "请使用 HTTPS 父目录，本机可用 HTTP。";
+      destination.textContent = "请填写 HTTPS 或 HTTP 父目录，优先使用 HTTPS。";
     }
   }
   url.oninput = user.oninput = () => edit(true);

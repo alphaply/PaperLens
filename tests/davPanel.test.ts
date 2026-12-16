@@ -227,11 +227,26 @@ test("主动勾选才记住父目录和用户名，取消后清除，密码始�
   assert.equal(cleared.user.value + cleared.url.value + cleared.password.value, "");
 });
 
-test("拒绝记住含凭据或非本机 HTTP 的 WebDAV 地址，损坏偏好不回填", async t => {
+test("明确输入外网 HTTP 时持续警告，变更目标清密码，绝不保存密码", async t=>{
+  const ui=setup(t);
+  ui.login();
+  ui.url.enter("http://public.example/dav");
+  assert.equal(ui.password.value,"");
+  assert.match(ui.text(),/HTTP 明文传输.*密码.*配置/);
+  ui.remember.toggle(true);
+  ui.password.enter("temporary");
+  assert.deepEqual(JSON.parse(ui.prefs.get(connection)!),{baseURL:"http://public.example/dav",username:"alice"});
+  ui.url.enter("https://public.example/dav");
+  assert.doesNotMatch(ui.text(),/HTTP 明文传输/);
+  assert.equal(ui.password.value,"");
+  assert.doesNotMatch(JSON.stringify([...ui.prefs]),/temporary/);
+});
+
+test("拒绝记住含凭据或路径跳转 的 WebDAV 地址，损坏偏好不回填", async t => {
   const ui = setup(t);
   ui.login();
   ui.remember.toggle(true);
-  for (const bad of ["https://name:private-password@dav.example/", "http://100.64.0.1/", "https://dav.example/?key=tmp"]) {
+  for (const bad of ["https://name:private-password@dav.example/", "http://100.64.0.1/../dir", "https://dav.example/?key=tmp"]) {
     ui.url.enter(bad);
     ui.url.onchange!();
     ui.password.enter("private-password");

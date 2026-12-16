@@ -22,7 +22,14 @@ export const preferencesStyles = `
 }
 .pl-root.pl-prefs button.pl-primary {background:#1263c7; color:white; border-color:transparent}
 .pl-root.pl-prefs button.pl-primary:hover:enabled {background:#114e9e}
-.pl-root.pl-prefs button.pl-eye {width:34px; padding:0}
+.pl-root.pl-prefs .pl-settings-nav {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pl-root.pl-prefs .pl-settings-nav > button {background:var(--pl-subtle);border:0;color:var(--pl-accent)}
+.pl-root.pl-prefs .pl-settings-nav .pl-tabs {flex:1 1 auto;flex-wrap:wrap;row-gap:4px}
+.pl-root.pl-prefs .pl-search {padding:16px 0}
+.pl-root.pl-prefs .pl-search fieldset {margin:12px 0;min-width:0;padding:0;border:0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr))}
+.pl-root.pl-prefs .pl-provider {display:grid;gap:10px;border:1px solid var(--pl-border);border-radius:12px;padding:14px;min-width:0}
+.pl-root.pl-prefs .pl-provider.pl-selected {border-color:var(--pl-accent);background:var(--pl-subtle)}
+.pl-root.pl-prefs .pl-selected .pl-meta {color:var(--pl-accent)}
 .pl-root.pl-prefs :is(button.pl-remove,button.pl-quiet) {
   color:var(--pl-muted); border-color:transparent; padding-inline:6px; background-color:transparent;
 }

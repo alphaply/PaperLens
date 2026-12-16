@@ -293,9 +293,12 @@ test("Zotero enable, window hooks, registered actions, disable and re-enable in 
     }[];
     assert.deepEqual(
       commands.map((c) => c.l10nID),
-      ["paperlens-title", "paperlens-abstract", "paperlens-settings"],
+      ["paperlens-title", "paperlens-abstract", "paperlens-progress", "paperlens-settings"],
     );
-    commands[2].onCommand();
+    commands[3].onCommand();
+    commands[2].onCommand({target:document.body});
+    assert.match(document.querySelector(".pl-overlay")!.textContent!,/暂无任务/);
+    document.querySelector<HTMLButtonElement>(".pl-overlay button")!.click();
     assert.equal(h.opened[cycle], prefs.id);
     commands[1].onCommand({ target: document.body }, { items: [item] });
     assert.ok(document.querySelector(".pl-overlay [role=dialog]"));

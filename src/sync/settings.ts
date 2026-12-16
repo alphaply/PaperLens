@@ -1,4 +1,4 @@
-import type { Profile } from "../ai/types";
+import { type Profile, validWindow } from "../ai/types";
 import { modelAddress } from "../modelAddress";
 import { SyncError } from "./errors";
 
@@ -7,7 +7,7 @@ const tasks = ["translate", "chat", "image"] as const;
 const flags = ["vision", "tools", "effortEnabled"] as const;
 
 export type SyncProfile = Pick<Profile,
-  "id" | "name" | "model" | "baseURL" | "effort" | typeof flags[number]>;
+  "id" | "name" | "model" | "baseURL" | "effort" | "contextWindow" | typeof flags[number]>;
 export type SyncSettings = {
   profiles: SyncProfile[];
   tasks: Partial<Record<typeof tasks[number], string>>;
@@ -59,7 +59,7 @@ function project(input: unknown, strict: boolean): SyncSettings {
   const data = fields(input, ["profiles", "tasks", "targetLanguage", "prompts", "glossary"]);
   const ids = new Set<string>();
   const profiles = list(data.profiles, 256, item => {
-    const p = fields(item, ["id", "name", "baseURL", "model", "effort", ...flags]);
+    const p = fields(item, ["id", "name", "baseURL", "model", "effort", "contextWindow", ...flags]);
     const id = text(p.id, 128);
     requireValid(/^[a-zA-Z0-9_-]+$/.test(id) && !Object.hasOwn(Object.prototype, id) &&
       id !== "prototype" && !ids.has(id));
@@ -67,6 +67,10 @@ function project(input: unknown, strict: boolean): SyncSettings {
     const profile: SyncProfile = {
       id, name: text(p.name, 256), baseURL: profileAddress(p.baseURL), model: text(p.model, 512),
     };
+    if (p.contextWindow !== undefined) {
+      requireValid(validWindow(p.contextWindow));
+      profile.contextWindow = p.contextWindow;
+    }
     if (p.effort !== undefined) profile.effort = text(p.effort, 64, true);
     for (const flag of flags) {
       const value = p[flag];

@@ -14,12 +14,16 @@ export type Profile = {
   apiKey: string;
   model: string;
   effort?: string;
+  contextWindow?: number;
   vision?: boolean;
   tools?: boolean;
   effortEnabled?: boolean;
   price?: Price;
 };
 
+export function validWindow(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1024 && value <= 16_777_216;
+}
 export type Message = {
   role: "user" | "assistant" | "system";
   content: string;

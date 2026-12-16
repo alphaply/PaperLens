@@ -1,5 +1,5 @@
 const messages = {
-  address: "请使用 HTTPS 地址，本机测试可用 HTTP。地址不能含凭据、查询、片段或路径跳转。",
+  address: "请使用 HTTPS 或 HTTP 地址。地址不能含凭据、查询、片段或路径跳转。",
   credentials: "请检查 WebDAV 用户名和密码。",
   auth: "WebDAV 身份验证失败或没有访问权限。",
   directory: "请确认 WebDAV 父目录存在。若服务不支持创建目录，请手动在其中创建 PaperLens 子目录。",
@@ -29,7 +29,6 @@ export function safeAddress(raw: string): string {
       /%(?:0[0-9a-f]|1[0-9a-f]|23|25|2f|3f|40|5c|7f)|\/(?:\.|%2e){1,2}(?:\/|$)/i.test(raw)) throw bad;
   let url: URL;
   try { url = new URL(raw); } catch { throw bad; }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.username || url.password || (url.protocol !== "https:" && !local)) throw bad;
+  if (url.username || url.password || !["https:", "http:"].includes(url.protocol)) throw bad;
   return url.href.replace(/\/+$/, "");
 }

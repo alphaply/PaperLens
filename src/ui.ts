@@ -79,10 +79,10 @@ const styles = `
   background-color:transparent; border:1px solid var(--pl-border);
   padding:4px 6px; min-width:0; min-height:26px; max-width:100%; margin:0; box-sizing:border-box;
 }
-.pl-root button {cursor:pointer; white-space:nowrap; flex:none}
+.pl-root button {appearance:none!important; background-image:none!important;text-shadow:none!important;cursor:pointer; white-space:nowrap; flex:none}
 .pl-root button:hover:not(:disabled) { background-color:var(--pl-subtle); color:var(--pl-accent) }
-.pl-root button.pl-primary { background-color:#1263c7;color:white }
-.pl-root button.pl-primary:hover:not(:disabled) { background-color:#114e9e; color:white }
+.pl-root.pl-root button.pl-primary {background:#2863d6!important;color:#fff!important;border-color:transparent!important}
+.pl-root.pl-root button.pl-primary:hover:not(:disabled) {background:#194dad!important;color:#fff!important}
 .pl-root button:disabled {opacity:.5;cursor:default}
 .pl-root :focus-visible {outline:2px solid var(--pl-accent);outline-offset:-1px}
 .pl-root .pl-row {display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin:4px 0}
@@ -92,13 +92,7 @@ const styles = `
 .pl-root .pl-text {white-space:pre-wrap; user-select:text; cursor:text}
 .pl-root .pl-user {background:var(--pl-subtle); padding:6px 8px; margin-block:10px 6px}
 .pl-root .pl-source {border:none; background:var(--pl-subtle); color:var(--pl-accent); border-radius:20px; font-size:11px}
-.pl-root.pl-chat {width:100%; max-width:420px; height:clamp(340px,69vh,860px); margin:auto;
- display:flex;flex-direction:column; container-type:inline-size; overflow:hidden}
-.pl-root .pl-flow {flex:1;min-height:64px;overflow:auto;overscroll-behavior:contain;padding:0 4px 8px}
-.pl-root .pl-bottom {border-top:1px solid var(--pl-border);padding-top:5px;max-height:60%; overflow:auto}
 .pl-root textarea {width:100%; min-height:44px;max-height:140px;resize:none;font-size:13px;display:block}
-.pl-root .pl-row.pl-controls {flex-wrap:nowrap}
-.pl-root .pl-controls input {max-width:76px}
 .pl-root .pl-thumb {max-width:46px;height:44px; object-fit:contain;cursor:zoom-in;border:1px solid var(--pl-border)}
 .pl-root.pl-overlay {position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;background:rgb(0 0 0 / .32)}
 .pl-root .pl-box {background:Canvas;color:CanvasText; width:min(680px,90vw);padding:16px;border-radius:8px;
@@ -107,5 +101,4 @@ const styles = `
 .pl-root details {margin-block:8px;border-top:1px solid var(--pl-border);padding:8px 0}
 .pl-root summary {cursor:pointer;font-weight:600}
 .pl-root [hidden] {display:none!important}
-@container(max-width:300px){.pl-root .pl-controls input {max-width:58px}.pl-root button {padding-inline:5px}}
 `;

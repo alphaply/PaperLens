@@ -1,4 +1,6 @@
 import { address, hydrate, Notice, problem, removeProfile, saveProfile, settings, type Task } from "./config";
+import { validWindow } from "./ai/types";
+import { searchSettings } from "./search";
 import type { Profile } from "./ai/index";
 import type { Runtime } from "./runtime";
 import { button, el, input, option, root, row, status } from "./ui";
@@ -35,11 +37,27 @@ export function preferences(
   const id = saved?.id ?? Zotero.Utilities.randomString(16);
   const refresh = (next?: string, note = "") => preferences(host, runtime, next, note);
 
-  const { panels, show } = navigation(container, (next) => {
+  const nav = el(container, "div", "", "pl-settings-nav");
+  const main = el(container, "div");
+  const { panels, show } = navigation(main, (next) => {
     page = next;
-    if (next !== "models") secret.conceal();
     if (next === "usage") stats();
   });
+  nav.append(main.querySelector(".pl-tabs")!);
+  const search = searchSettings(container);
+  search.panel.hidden = true;
+  search.panel.id = "pl-panel-search";
+  const toggleSearch = button(nav, "联网搜索", () => {
+    const open = search.panel.hidden;
+    main.hidden = open;
+    nav.querySelector<HTMLElement>(".pl-tabs")!.hidden = open;
+    search.panel.hidden = !open;
+    toggleSearch.textContent = open ? "返回模型设置" : "联网搜索";
+    toggleSearch.setAttribute("aria-expanded", String(open));
+    if (open) search.refresh();
+  });
+  toggleSearch.setAttribute("aria-controls", search.panel.id);
+  toggleSearch.setAttribute("aria-expanded", "false");
   const form = el(panels.models, "fieldset");
   const taskForm = el(panels.tasks, "fieldset");
   const priceForm = el(panels.usage, "fieldset");
@@ -114,6 +132,10 @@ export function preferences(
           check(signal);
           const match = picker.populate(data);
           effortOptions(match?.efforts);
+          if (match?.contextWindow && !windowSize.value) {
+            windowSize.value = String(match.contextWindow);
+            markDirty();
+          }
           if (match?.price && rates.empty()) {
             rates.display(match.price);
             markDirty();
@@ -137,6 +159,8 @@ export function preferences(
           next,
           restored?.source === "手动" ? restored : (item?.price ?? restored),
         );
+        const size = saved?.model === next && saved.baseURL === url.value ? saved.contextWindow : undefined;
+        windowSize.value = String(size ?? item?.contextWindow ?? "");
         pricedModel = next;
       }
       effortOptions(item?.efforts);
@@ -178,6 +202,12 @@ export function preferences(
   const vision = toggle(switches, "图片", saved?.vision);
   const tools = toggle(switches, "工具", saved?.tools);
   const enabled = toggle(switches, "Effort", saved?.effortEnabled);
+  const windowBox = field(extra, "上下文窗口", "pl-context-window");
+  const windowSize = input(windowBox, "默认 32768", String(saved?.contextWindow ?? ""));
+  windowSize.id = "pl-context-window";
+  windowSize.inputMode = "numeric";
+  windowSize.setAttribute("aria-label", "上下文窗口");
+  el(windowBox, "div", "单位为 tokens。可按服务商提供的上限修改，留空使用 32768。", "pl-meta");
   const effortLine = row(field(extra, "推理强度", "pl-effort"));
   const quick = el(effortLine, "select");
   quick.setAttribute("aria-label", "Effort 快选");
@@ -223,32 +253,31 @@ export function preferences(
       // Allow partial input. Validate again when the user saves or connects.
     }
     keyManagement.hidden = !reuse;
-    secret.field.placeholder = reuse ? "留空沿用当前地址的本机密钥" : "只保存在本机凭据存储";
+    secret.placeholder = reuse ? "留空沿用当前地址的本机密钥" : "只保存在本机凭据存储";
   }
   connection();
   let previousURL = url.value;
   url.oninput = url.onchange = () => {
     if (url.value === previousURL) return;
     previousURL = url.value;
-    const hadSecret = !!secret.field.value;
-    secret.field.value = "";
-    secret.conceal();
-    secret.field.disabled = clear.checked = false;
+    const hadSecret = !!secret.value;
+    secret.value = "";
+    secret.disabled = clear.checked = false;
     picker.reset();
     effortOptions();
     rates.reset();
+    windowSize.value = "";
     connection();
     if (saved || hadSecret) keyNote.textContent = "地址已变更，原密钥不会发送到新地址。";
   };
-  secret.field.oninput = () => {
+  secret.oninput = () => {
     clear.checked = false;
     picker.reset();
     keyNote.textContent = "";
   };
   clear.onchange = () => {
-    if (clear.checked) secret.field.value = "";
-    secret.field.disabled = clear.checked;
-    secret.conceal();
+    if (clear.checked) secret.value = "";
+    secret.disabled = clear.checked;
     picker.reset();
   };
 
@@ -302,10 +331,13 @@ export function preferences(
   function read(skipRates = false): Profile {
     const baseURL = address(url.value);
     const apiKey =
-      secret.field.value.trim() ||
-      (!clear.checked && saved?.baseURL === baseURL ? hydrate(saved).apiKey : "");
+      secret.value.trim() || (!clear.checked && saved?.baseURL === baseURL ? hydrate(saved).apiKey : "");
     const model = picker.field.value.trim();
+    const size = windowSize.value.trim();
+    if (size && !skipRates && (!/^\d+$/.test(size) || !validWindow(Number(size))))
+      throw new Notice("上下文窗口须为 1024 到 16777216 的整数。");
     return {
+      contextWindow: size ? Number(size) : undefined,
       id,
       baseURL,
       apiKey,

@@ -13,7 +13,7 @@ const clean = {
   prompts: [{ name: "翻译", text: "请翻译\n{{text}}" }], glossary: [{ source: "work", target: "功" }],
 };
 
-test("内网 HTTP 模型可同步和还原，WebDAV 密码仍不可发往这些地址", () => {
+test("内网 HTTP 模型可同步和还原，WebDAV 接受显式 HTTP 地址", () => {
   for (const baseURL of [
     "http://10.23.0.8/v1", "http://172.31.255.255/v1", "http://192.168.20.21/custom",
     "http://100.64.0.0:8123/v1", "http://100.127.255.255/v1",
@@ -27,7 +27,7 @@ test("内网 HTTP 模型可同步和还原，WebDAV 密码仍不可发往这些�
     assert.deepEqual(restoreSnapshot(snapshot), canonical);
     assert.deepEqual(diffSettings(local, canonical), { changes: [], needsCredentials: [] });
     assert.deepEqual(diffSettings(clean, canonical).needsCredentials, ["a"]);
-    assert.throws(() => createWebDAV({ baseURL, username: "fixture", password: "fake-password" }), { code: "address" });
+    assert.doesNotThrow(() => createWebDAV({ baseURL, username: "fixture", password: "fake-password" }));
   }
 });
 
@@ -97,6 +97,10 @@ test("no credentials, redirects through path normalization, or untrusted schemes
     const settings = { ...clean, profiles: [{ ...profile, baseURL }] };
     assert.throws(() => serializeSettings(settings), { code: "address" });
     assert.throws(() => parseSettings(JSON.stringify({ version: 1, settings })), { code: "address" });
+    if (baseURL.startsWith("http://")) {
+      assert.doesNotThrow(() => createWebDAV({ baseURL, username: "u", password: "p" }));
+      continue;
+    }
     assert.throws(() => createWebDAV({ baseURL, username: "u", password: "p" }), { code: "address" });
   }
 });

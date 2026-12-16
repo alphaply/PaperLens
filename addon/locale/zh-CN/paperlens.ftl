@@ -8,5 +8,7 @@ paperlens-title =
     .label = 翻译缺失的标题
 paperlens-abstract =
     .label = 翻译缺失的摘要
+paperlens-progress =
+    .label = 翻译进度
 paperlens-settings =
     .label = 模型与用量

@@ -68,28 +68,5 @@ export function password(parent: HTMLElement) {
   field.setAttribute("aria-label", "API Key");
   field.autocomplete = "off";
   field.spellcheck = false;
-  const eye = button(parent, "", () => reveal(field.type === "password"), "pl-eye");
-  const svg = "http://www.w3.org/2000/svg";
-  const icon = parent.ownerDocument.createElementNS(svg, "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("width", "18");
-  icon.setAttribute("height", "18");
-  icon.setAttribute("aria-hidden", "true");
-  const path = parent.ownerDocument.createElementNS(svg, "path");
-  path.setAttribute("stroke", "currentColor");
-  path.setAttribute("stroke-width", "1.7");
-  path.setAttribute("fill", "none");
-  icon.append(path);
-  eye.append(icon);
-  function reveal(show: boolean) {
-    field.type = show ? "text" : "password";
-    eye.title = show ? "隐藏 API Key" : "显示 API Key";
-    eye.setAttribute("aria-label", eye.title);
-    path.setAttribute(
-      "d",
-      "M2 12Q12 -3 22 12Q12 27 2 12ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" + (show ? " M3 3L21 21" : ""),
-    );
-  }
-  reveal(false);
-  return { field, conceal: () => reveal(false) };
+  return field;
 }

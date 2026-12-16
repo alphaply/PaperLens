@@ -24,6 +24,13 @@ for (const anchor of [
   "renderTextSelectionPopup",
   "pl-chat",
   "加当前页",
+  "纸镜对话",
+  "pl-markdown",
+  "paperlens-progress",
+  "https://api.exa.ai/search",
+  "https://api.tavily.com/search",
+  "pl-context-window",
+  "getPageData",
 ]) {
   assert.ok(code.includes(anchor), "Missing feature in bundled bootstrap: " + anchor);
 }
