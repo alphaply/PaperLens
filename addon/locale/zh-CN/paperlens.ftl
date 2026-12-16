@@ -1,0 +1,12 @@
+paperlens-header =
+    .label = 纸镜
+paperlens-side =
+    .tooltiptext = 纸镜 · 对照与问答
+paperlens-menu =
+    .label = 纸镜
+paperlens-title =
+    .label = 翻译缺失的标题
+paperlens-abstract =
+    .label = 翻译缺失的摘要
+paperlens-settings =
+    .label = 模型与用量

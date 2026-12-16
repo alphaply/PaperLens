@@ -1,0 +1,350 @@
+import { listeners, Notice, settings, writeSettings, type Settings } from "./config";
+import type { Runtime } from "./runtime";
+import {
+  createSnapshot, createWebDAV, diffSettings, parseSettings, restoreSnapshot, serializeSettings,
+  SyncError, type Baseline, type Preview, type SyncSettings,
+} from "./sync/index";
+import { safeAddress } from "./sync/errors";
+import { button, el, input, row, status } from "./ui";
+
+const backupKey = "extensions.paperlens.dav.snapshot.v1";
+const baseKey = "extensions.paperlens.dav.baseline.v1";
+const file = "/PaperLens/settings.v1.json";
+type Client = ReturnType<typeof createWebDAV>;
+type Refresh = (next?: string, note?: string) => void;
+
+function supported(data: SyncSettings) {
+  return data.prompts === undefined && data.glossary === undefined && data.targetLanguage === undefined;
+}
+
+function current(signature: string) {
+  const local = settings();
+  // Also reject changes to local-only fields, e.g. a newly edited manual price.
+  if (JSON.stringify(local) !== signature) throw new Notice("本机配置已更改，请重新预览。");
+  return local;
+}
+
+function mergeLocal(local: Settings, incoming: SyncSettings): Settings {
+  const old = new Map(local.profiles.map(p => [p.id, p]));
+  const profiles = incoming.profiles.map(p => {
+    const match = old.get(p.id);
+    const price = match?.price;
+    if (!match || safeAddress(match.baseURL) !== p.baseURL || match.model !== p.model ||
+        !price || price.source !== "手动") return p;
+    const { input, output, cached, source, updatedAt } = price;
+    return { ...p, price: { input, output, cached, source, updatedAt } };
+  });
+  return { profiles, tasks: incoming.tasks };
+}
+
+function saveBackup(snapshot: string) {
+  // Never put a hydrated profile, price cache or login entry in the backup.
+  Zotero.Prefs.set(backupKey, snapshot, true);
+  if (Zotero.Prefs.get(backupKey, true) !== snapshot) throw new Notice("本机备份未能保存，已停止。");
+}
+
+function saveBaseline(username: string, baseline: Baseline) {
+  // One last successful sync on this device. This is only a hint for the diff,
+  // never a replacement for a fresh preview or its conditional write.
+  try {
+    Zotero.Prefs.set(baseKey, JSON.stringify({ username, baseline }), true);
+    return "";
+  } catch {
+    return " 最近同步基线未保存，下次请核对两端差异。";
+  }
+}
+
+function diverged(username: string, review: Preview) {
+  try {
+    const raw = Zotero.Prefs.get(baseKey, true);
+    if (!raw || !review.remote) return false;
+    const last = JSON.parse(raw);
+    const base = last.baseline;
+    if (last.username !== username || base.version !== 1 || base.url !== review.remote.url) return false;
+    const before = serializeSettings(base.settings);
+    return before !== serializeSettings(review.local) && before !== serializeSettings(review.remote.settings);
+  } catch {
+    return false;
+  }
+}
+
+function showDiff(parent: HTMLElement, local: SyncSettings, other: SyncSettings | undefined, label: string) {
+  const diff = other && diffSettings(local, other);
+  const names = { profiles: "模型配置", tasks: "任务分工", targetLanguage: "目标语言", prompts: "提示词", glossary: "术语表" };
+  el(parent, "strong", diff ? (diff.changes.map(c => names[c.field]).join("、") || "两端一致") : "远端尚无配置文件");
+  const columns = el(parent, "div");
+  columns.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:280px;overflow:auto";
+  columns.tabIndex = 0;
+  columns.setAttribute("role", "region");
+  columns.setAttribute("aria-label", "本机与" + label + "配置对照");
+  el(columns, "strong", "本机已保存");
+  el(columns, "strong", label + (other ? "" : " · 无配置文件"));
+  function pair(left: string, right: string) {
+    for (const value of [left, right]) {
+      const box = el(columns, "div", value || "无此项", "pl-text pl-meta");
+      box.style.cssText = "border-top:1px solid var(--pl-border);padding-block:4px;unicode-bidi:plaintext";
+      if (left !== right) {
+        box.style.background = "var(--pl-subtle)";
+        el(box, "div", value ? (left && right ? "有差异" : "仅此端") : "缺少", "pl-meta");
+      }
+    }
+  }
+  const describe = (data: SyncSettings | undefined, id: string) => {
+    const index = data?.profiles.findIndex(p => p.id === id) ?? -1;
+    const p = data?.profiles[index];
+    if (!p) return "";
+    const flag = (v?: boolean) => v === false ? "关" : "开";
+    return [
+      (index === 0 ? "主配置" : "第 " + (index + 1) + " 项") + " · " + p.name + " (" + p.id + ")",
+      p.model, p.baseURL, "图片" + flag(p.vision) + " · 工具" + flag(p.tools),
+      "Effort " + flag(p.effortEnabled) + " · " + (p.effort || "跟随模型"),
+    ].join("\n");
+  };
+  const ids = new Set([...local.profiles, ...(other?.profiles ?? [])].map(p => p.id));
+  for (const id of ids) pair(describe(local, id), describe(other, id));
+  for (const [key, title] of [["translate", "翻译"], ["chat", "问答"], ["image", "看图"]] as const) {
+    const task = (data?: SyncSettings) => data ? title + " · " + (data.tasks[key] || "主配置") : "";
+    pair(task(local), task(other));
+  }
+  const changed = other?.profiles.filter(p => diff?.needsCredentials.includes(p.id)) ?? [];
+  if (changed.length) {
+    el(parent, "div", "若采用" + label + "，以下模型为新增或地址已变。请核对地址，在本机重新配置 API Key。\n" +
+      changed.map(p => p.name + " · " + p.model + " → " + p.baseURL).join("\n"), "pl-meta pl-error");
+  }
+  return changed;
+}
+
+/** Mount once inside the preferences .pl-root, outside the model editor fieldset. */
+export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refresh): void {
+  const panel = el(container, "details");
+  el(panel, "summary", "WebDAV · 手动同步配置");
+  el(panel, "div", "只同步已保存的模型、地址、能力、Effort 和任务分工。不会改动文库或 Zotero 附件同步。密钥、单价、对话、图片、缓存与统计不上传。", "pl-meta");
+  const controls = el(panel, "fieldset");
+  controls.style.cssText = "border:0;margin:0;padding:0;min-width:0";
+  const form = el(controls, "div", "", "pl-form");
+  el(form, "span", "父目录 URL");
+  const url = input(form, "https://example.org/dav/用户名/");
+  el(form, "span", "用户名");
+  const user = input(form, "WebDAV 用户名");
+  el(form, "span", "密码");
+  const password = input(form, "本次临时使用", "", "password");
+  for (const field of [url, user, password]) field.autocomplete = "off";
+  const destination = el(controls, "div", "", "pl-meta");
+  el(controls, "div", "每台设备手动填写。密码仅在本次面板内使用，更改地址或账号即清空。测试与预览只读，首次可单独创建子目录。", "pl-meta");
+  const connection = row(controls);
+  button(connection, "测试连接", () => run(async signal => {
+    const remote = await connect().test(signal);
+    return probeFailed ? "连接可用，但上次条件写入验证失败，本次连接只读。" : !remote ? "目录可用，尚无配置文件。" : !remote.etag
+      ? "连接成功。缺少稳定的强 ETag，只能拉取。"
+      : "只读测试通过，已取得强 ETag。确认上传时再验证条件写入。";
+  }));
+  button(connection, "创建 PaperLens 目录", () => run(async signal => {
+    await connect().createDirectory(signal);
+    return "目录已就绪 · " + parentURL() + "/PaperLens/";
+  }, true));
+  el(controls, "div", "上传前会在 PaperLens 目录创建并删除临时探测文件。条件写入或删除验证失败时只读，断网或取消可能留下探测文件。拉取前先备份本机配置。", "pl-meta");
+  const actions = row(controls);
+  button(actions, "预览并上传", () => preview("upload"));
+  button(actions, "预览并拉取", () => preview("pull"));
+  button(actions, "预览恢复本机备份", () => run(async () => {
+    const raw = Zotero.Prefs.get(backupKey, true);
+    if (!raw) throw new Notice("尚无本机备份。");
+    const restored = restoreSnapshot(raw);
+    const local = settings();
+    const signature = JSON.stringify(local);
+    const clean = parseSettings(serializeSettings(local));
+    const changed = showDiff(reviewBox, clean, restored, "本机备份");
+    if (!supported(restored) || !supported(clean)) return unsupported();
+    confirmLocal("确认恢复", changed.length, () => {
+      if (Zotero.Prefs.get(backupKey, true) !== raw) throw new Notice("备份已更改，请重新预览。");
+      const now = current(signature);
+      apply(now, restored, createSnapshot(now), "已恢复备份。");
+    });
+    cancelPreview();
+    return "恢复会用备份替换已保存的配置，并将当前配置保存为新的备份。";
+  }));
+  const reviewBox = el(controls, "div");
+  const note = status(panel);
+  note.setAttribute("aria-live", "polite");
+  const stop = button(panel, "取消操作", () => active?.abort());
+  stop.hidden = true;
+  let active: AbortController | undefined;
+  let probeFailed = false;
+  let revision = 0;
+  let disposed = false;
+
+  function parentURL() {
+    return safeAddress(url.value.trim());
+  }
+  function connect() {
+    if (!password.value) throw new SyncError("credentials");
+    return createWebDAV({ baseURL: parentURL(), username: user.value.trim(), password: password.value });
+  }
+  function clear() {
+    revision++;
+    reviewBox.replaceChildren();
+  }
+  function cancelPreview() {
+    button(row(reviewBox), "取消预览", () => {
+      clear();
+      note.textContent = "已取消预览。";
+    });
+  }
+  function edit(clearPassword: boolean) {
+    active?.abort();
+    clear();
+    probeFailed = false;
+    if (clearPassword) password.value = "";
+    note.textContent = "";
+    try {
+      destination.textContent = "最终文件 · " + parentURL() + file;
+    } catch {
+      destination.textContent = "填写父目录，插件自动追加 " + file;
+    }
+  }
+  url.oninput = user.oninput = () => edit(true);
+  password.oninput = () => edit(false);
+  edit(false);
+
+  const view = panel.ownerDocument.defaultView;
+  const observer = view && new view.MutationObserver(() => { if (!panel.isConnected) dispose(); });
+  function dispose() {
+    disposed = true;
+    active?.abort();
+    password.value = "";
+    clear();
+    observer?.disconnect();
+    view?.removeEventListener("unload", dispose);
+  }
+  observer?.observe(panel.ownerDocument.documentElement, { childList: true, subtree: true });
+  view?.addEventListener("unload", dispose, { once: true });
+
+  function check(signal: AbortSignal) {
+    if (signal.aborted || disposed || runtime.stopped || !panel.isConnected) throw new SyncError("cancelled");
+  }
+  async function run(work: (signal: AbortSignal) => Promise<string>, writing = false) {
+    if (active || disposed || !panel.isConnected || runtime.stopped) return;
+    clear();
+    const controller = active = runtime.controller();
+    controls.disabled = true;
+    stop.hidden = false;
+    note.className = "pl-meta";
+    note.textContent = "处理中…";
+    try {
+      const result = await work(controller.signal);
+      check(controller.signal);
+      note.textContent = result;
+    } catch (error) {
+      clear();
+      if (disposed || !panel.isConnected) return;
+      note.className = "pl-meta pl-error";
+      if (error instanceof SyncError && error.code === "readonly") probeFailed = true;
+      const message = error instanceof SyncError || error instanceof Notice ? error.message : "请检查本机存储及配置。";
+      note.textContent = (controller.signal.aborted ? "已取消。" : message) +
+        (writing ? " 请重新预览以核实远端状态。" : error instanceof SyncError ? " 本机配置未改动。" : "");
+    } finally {
+      runtime.release(controller);
+      active = undefined;
+      controls.disabled = false;
+      stop.hidden = true;
+    }
+  }
+
+  function unsupported() {
+    note.className = "pl-meta pl-error";
+    return "包含本机暂不支持的目标语言、提示词或术语表。为避免丢失内容，已阻止覆盖，请升级后再试。";
+  }
+
+  function confirmLocal(label: string, changed: number, commit: (signal: AbortSignal) => void | Promise<void>) {
+    const version = revision;
+    let agree: HTMLInputElement | undefined;
+    if (changed) {
+      const wrapper = el(reviewBox, "label");
+      agree = input(wrapper, "确认模型地址", "", "checkbox");
+      wrapper.append("已核对新增或变更的模型地址，知晓需重配凭据");
+    }
+    const confirm = button(row(reviewBox), label, () => {
+      if (version !== revision || (agree && !agree.checked)) return;
+      return run(async signal => { await commit(signal); return "已更新本机配置。"; });
+    }, "pl-primary");
+    if (agree) {
+      confirm.disabled = true;
+      agree.onchange = () => { confirm.disabled = !agree!.checked; };
+    }
+  }
+
+  function apply(local: Settings, next: SyncSettings, snapshot: string, description: string, base?: Baseline) {
+    const merged = mergeLocal(local, next);
+    const ids = diffSettings(local, next).needsCredentials;
+    saveBackup(snapshot);
+    current(JSON.stringify(local));
+    writeSettings(merged);
+    const warning = base ? saveBaseline(user.value.trim(), base) : "";
+    const names = next.profiles.filter(p => ids.includes(p.id)).map(p => p.name).join("、");
+    refresh(ids[0], description + " 原配置已备份。" + (names ? " 请核对并配置 API Key · " + names : "") + warning);
+  }
+
+  function preview(mode: "upload" | "pull") {
+    return run(async signal => {
+      const dav = connect();
+      const local = settings();
+      const signature = JSON.stringify(local);
+      const review = await dav.preview(local, signal);
+      check(signal);
+      current(signature);
+      return display(dav, review, signature, mode);
+    });
+  }
+
+  function display(dav: Client, review: Preview, signature: string, mode: "upload" | "pull" | "conflict"): string {
+    const { remote, local } = review;
+    const readOnly = review.readOnly || probeFailed;
+    const username = user.value.trim();
+    const conflict = mode === "conflict" || (review.changes.length && diverged(username, review));
+    if (conflict) el(reviewBox, "div", "检测到冲突。两端配置均已保留，请核对最新差异后选择。", "pl-meta pl-error");
+    const changed = showDiff(reviewBox, local, remote?.settings, "WebDAV");
+    if (!supported(local) || (remote && !supported(remote.settings))) return unsupported();
+    if (remote && !review.changes.length) return "配置相同，无需覆盖。";
+    if (readOnly) el(reviewBox, "div", probeFailed ? "条件写入验证失败，本次连接只读。" : "没有稳定的强 ETag，远端只读。", "pl-meta pl-error");
+    if (remote && (mode === "pull" || conflict || readOnly)) {
+      confirmLocal("确认拉取并替换本机配置", changed.length, async signal => {
+        current(signature);
+        const latest = await dav.test(signal);
+        check(signal);
+        if (!latest || latest.etag !== remote.etag ||
+            serializeSettings(latest.settings) !== serializeSettings(remote.settings)) {
+          throw new Notice("远端配置已更改，本机配置未改动，请重新预览。");
+        }
+        const now = current(signature);
+        const plan = dav.pull(review, now);
+        apply(now, plan.settings, plan.backup, "已拉取配置。", plan.baseline);
+      });
+    }
+    if (!readOnly && (mode === "upload" || conflict)) {
+      const version = revision;
+      button(row(reviewBox), remote ? "确认上传并覆盖远端" : "确认首次上传", () => {
+        if (version !== revision) return;
+        return run(async signal => {
+          current(signature);
+          // Cancel if another settings window writes while the DAV probe runs.
+          const cancel = () => active?.abort();
+          listeners.add(cancel);
+          try {
+            const result = await dav.upload(review, signal);
+            check(signal);
+            if (result.status === "uploaded") return "上传成功。" + saveBaseline(username, result.baseline);
+            if (!result.latest) throw result.error;
+            current(signature);
+            return display(dav, result.latest, signature, "conflict");
+          } finally {
+            listeners.delete(cancel);
+          }
+        }, true);
+      }, "pl-primary");
+    }
+    cancelPreview();
+    if (readOnly && !remote) return "远端尚无配置文件，当前连接无法上传。";
+    if (!remote && mode === "pull") return "远端没有配置文件。可从已有配置的设备首次上传。";
+    return "请核对差异。确认后整体替换目标配置，不合并，未保存的编辑不会参与同步。";
+  }
+}

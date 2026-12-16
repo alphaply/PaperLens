@@ -1,0 +1,23 @@
+{
+  "name": "paperlens",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "version": "node scripts/sync-version.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "build": "node scripts/build.mjs",
+    "verify": "node scripts/verify.mjs",
+    "check": "npm run typecheck && npm test && npm run build && npm run verify"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "linkedom": "^0.18.15",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,12 @@
+paperlens-header =
+    .label = PaperLens
+paperlens-side =
+    .tooltiptext = PaperLens · Reading assistant
+paperlens-menu =
+    .label = PaperLens
+paperlens-title =
+    .label = Translate missing titles
+paperlens-abstract =
+    .label = Translate missing abstracts
+paperlens-settings =
+    .label = Models and usage

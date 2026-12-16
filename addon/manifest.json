@@ -1,0 +1,18 @@
+{
+  "manifest_version": 2,
+  "name": "纸镜 PaperLens",
+  "version": "0.1.1",
+  "description": "中文标题、摘要翻译与 PDF 图文问答",
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
+  "applications": {
+    "zotero": {
+      "id": "paperlens@paperlens.local",
+      "update_url": "https://github.com/alphaply/PaperLens/releases/latest/download/updates.json",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.0.*"
+    }
+  }
+}

@@ -1,0 +1,114 @@
+name: Release PaperLens
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.repository == 'alphaply/PaperLens' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '>=22.14.0 <23'
+      - name: Validate stable tag and package version
+        id: version
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v$number\.$number\.$number$ ]]; then
+            echo 'Expected a stable vX.Y.Z tag without leading zeros' >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          jq -e --arg version "$version" '.version == $version' package.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: paperlens
+          path: |
+            dist/PaperLens-${{ steps.version.outputs.version }}.xpi
+            dist/updates.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: paperlens-stable
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: paperlens
+          path: dist
+      - name: Verify the downloaded release pair
+        run: |
+          xpi="PaperLens-$VERSION.xpi"
+          test -s "dist/$xpi"
+          test -s dist/updates.json
+          jq -e --arg version "$VERSION" \
+            --arg link "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$xpi" \
+            --arg hash "sha256:$(sha256sum "dist/$xpi" | cut -d' ' -f1)" '
+              .addons["paperlens@paperlens.local"].updates |
+              length == 1 and .[0].version == $version and
+              .[0].update_link == $link and .[0].update_hash == $hash
+            ' dist/updates.json
+      - name: Upload both assets to a new draft and publish as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v$VERSION"
+          xpi="PaperLens-$VERSION.xpi"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+
+          # Include drafts and fail closed on API errors. Never roll Latest back.
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+            jq -e --arg tag "$tag" '
+              def parts: ltrimstr("v") | split(".") | map(tonumber);
+              all(.[][];
+                .tag_name != $tag and
+                (.draft or .prerelease or
+                 (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$") | not) or
+                 (.tag_name | parts) < ($tag | parts)))
+            '
+
+          notes="下载 [$xpi](https://github.com/$GH_REPO/releases/download/$tag/$xpi)，在 Zotero 10.0.x 的「工具 → 插件」中选择「从文件安装插件」。启用插件自动更新后，后续版本由 Zotero 检查并安装。"
+          if [[ "$tag" == v0.1.1 ]]; then
+            notes="修复 0.1.0 缺少更新地址导致 Zotero 拒绝安装的问题。请手动安装一次 0.1.1。$notes"
+          fi
+          gh release create "$tag" --verify-tag --draft --title "纸镜 PaperLens $tag" \
+            --notes "$notes" "dist/$xpi" dist/updates.json
+
+          id="$(gh release view "$tag" --json databaseId --jq .databaseId)"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$id" |
+            jq -e --arg tag "$tag" --arg xpi "$xpi" '
+              .draft and (.prerelease | not) and .tag_name == $tag and
+              ([.assets[].name] | sort) == ([$xpi, "updates.json"] | sort) and
+              all(.assets[]; .state == "uploaded" and .size > 0)
+            '
+          gh api --method PATCH "repos/$GH_REPO/releases/$id" \
+            -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
