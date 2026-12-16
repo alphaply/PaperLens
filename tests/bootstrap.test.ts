@@ -25,18 +25,9 @@ const params = {
   version: manifest.version as string,
   rootURI: "jar:file:///test/paperlens.xpi!/",
 };
-const stages = [
-  "prefs",
-  "column",
-  "menu",
-  "section",
-  "renderTextSelectionPopup",
-  "renderToolbar",
-];
+const stages = ["prefs", "column", "menu", "section", "renderTextSelectionPopup", "renderToolbar"];
 const uuid = "418b41b4-ea57-4915-ba20-94ff2d9eed55";
-const newDocument = () =>
-  parseHTML("<html><head></head><body><linkset></linkset></body></html>")
-    .document;
+const newDocument = () => parseHTML("<html><head></head><body><linkset></linkset></body></html>").document;
 
 // Based on Zotero 10.0.10 xpcom/plugins.js, preferencePanes.js, pluginAPI/ and reader.js.
 // No automatic host cleanup here: the plugin must release its own registrations.
@@ -67,19 +58,12 @@ function host(headless = false) {
     crypto: {},
     ZoteroPane: { openPreferences: (id: string) => opened.push(id) },
     btoa(this: unknown, input: string) {
-      assert.equal(
-        this,
-        window,
-        "fallback DOM functions must be bound to their window",
-      );
+      assert.equal(this, window, "fallback DOM functions must be bound to their window");
       return btoa(input);
     },
   };
   const windows = headless ? [] : [window];
-  const active = new Map<
-    string,
-    { key: string; options: Record<string, any> }
-  >();
+  const active = new Map<string, { key: string; options: Record<string, any> }>();
   type Handler = (event: unknown) => void;
   const handlers = new Map<string, Handler>();
 
@@ -93,9 +77,7 @@ function host(headless = false) {
         if (failure.at === stage) return false;
         // PluginAPIBase returns a namespaced key. Different managers can share a key.
         const key =
-          stage === "prefs"
-            ? options.id
-            : (params.id + "-" + options[idField]).replace(/[@.]/g, "\\$&");
+          stage === "prefs" ? options.id : (params.id + "-" + options[idField]).replace(/[@.]/g, "\\$&");
         active.set(stage, { key, options });
         return key;
       },
@@ -147,11 +129,7 @@ function host(headless = false) {
         handlers.set(type, handler);
       },
       unregisterEventListener(type: string, handler: Handler) {
-        assert.equal(
-          handlers.get(type),
-          handler,
-          "listener identity for " + type,
-        );
+        assert.equal(handlers.get(type), handler, "listener identity for " + type);
         assert.ok(handlers.delete(type));
       },
     },
@@ -181,10 +159,7 @@ function host(headless = false) {
     assert.deepEqual([...active.keys()], []);
     assert.deepEqual([...handlers.keys()], []);
     assert.equal(Object.hasOwn(Zotero, "PaperLens"), false);
-    assert.equal(
-      document.querySelector("#paperlens-fluent, .pl-overlay"),
-      null,
-    );
+    assert.equal(document.querySelector("#paperlens-fluent, .pl-overlay"), null);
     assert.deepEqual(debug, [], "shutdown caught a disposal failure");
   }
   return {
@@ -234,11 +209,7 @@ test("Zotero enable, window hooks, registered actions, disable and re-enable in 
 
     scope.onMainWindowLoad({ ...params, window: h.window }, 9);
     assert.equal(document.querySelectorAll("#paperlens-fluent").length, 1);
-    assert.ok(
-      document.querySelector(
-        'linkset > link[rel="localization"][href="paperlens.ftl"]',
-      ),
-    );
+    assert.ok(document.querySelector('linkset > link[rel="localization"][href="paperlens.ftl"]'));
     const second = { document: newDocument() };
     second.document.querySelector("linkset")!.remove();
     scope.onMainWindowLoad({ ...params, window: second }, 9);
@@ -254,8 +225,7 @@ test("Zotero enable, window hooks, registered actions, disable and re-enable in 
       library: { libraryType: "user" },
       isRegularItem: () => true,
       isEditable: () => false,
-      getField: (field: string) =>
-        field === "extra" ? "titleTranslation: 示例" : "Example",
+      getField: (field: string) => (field === "extra" ? "titleTranslation: 示例" : "Example"),
     };
     const attachment = { ...item, isRegularItem: () => false };
     const column = options("column");
@@ -293,11 +263,30 @@ test("Zotero enable, window hooks, registered actions, disable and re-enable in 
     }[];
     assert.deepEqual(
       commands.map((c) => c.l10nID),
-      ["paperlens-title", "paperlens-abstract", "paperlens-progress", "paperlens-settings"],
+      [
+        "paperlens-title",
+        "paperlens-abstract",
+        "paperlens-summary",
+        "paperlens-tags",
+        "paperlens-compare",
+        "paperlens-progress",
+        "paperlens-settings",
+      ],
     );
-    commands[3].onCommand();
-    commands[2].onCommand({target:document.body});
-    assert.match(document.querySelector(".pl-overlay")!.textContent!,/暂无任务/);
+    for (const [index, mode] of [
+      [2, "summary"],
+      [3, "tags"],
+      [4, "compare"],
+    ] as const) {
+      commands[index].onCommand({ target: document.body }, { items: [item] });
+      const panel = document.querySelector(".pl-research-" + mode)!;
+      assert.ok(panel);
+      panel.querySelector<HTMLButtonElement>(".pl-work-head button:last-child")!.click();
+      assert.equal(document.querySelector(".pl-research"), null);
+    }
+    commands[6].onCommand();
+    commands[5].onCommand({ target: document.body });
+    assert.match(document.querySelector(".pl-overlay")!.textContent!, /暂无任务/);
     document.querySelector<HTMLButtonElement>(".pl-overlay button")!.click();
     assert.equal(h.opened[cycle], prefs.id);
     commands[1].onCommand({ target: document.body }, { items: [item] });
@@ -348,23 +337,20 @@ test("startup without a main window obtains missing globals and the UUID fallbac
 });
 
 for (const stage of stages) {
-  test(
-    "rollback and retry after registration failure at " + stage,
-    async () => {
-      const h = host();
-      h.failure.at = stage;
-      await assert.rejects(h.enable(), /injected|registration failed/);
-      assert.deepEqual(h.attempts, stages.slice(0, stages.indexOf(stage) + 1));
-      h.clean();
-      // A host shutdown following failed startup must not unregister twice.
-      await h.disable();
-      h.clean();
-      h.failure.at = "";
-      h.attempts.length = 0;
-      await h.enable();
-      assert.deepEqual(h.attempts, stages);
-      await h.disable();
-      h.clean();
-    },
-  );
+  test("rollback and retry after registration failure at " + stage, async () => {
+    const h = host();
+    h.failure.at = stage;
+    await assert.rejects(h.enable(), /injected|registration failed/);
+    assert.deepEqual(h.attempts, stages.slice(0, stages.indexOf(stage) + 1));
+    h.clean();
+    // A host shutdown following failed startup must not unregister twice.
+    await h.disable();
+    h.clean();
+    h.failure.at = "";
+    h.attempts.length = 0;
+    await h.enable();
+    assert.deepEqual(h.attempts, stages);
+    await h.disable();
+    h.clean();
+  });
 }

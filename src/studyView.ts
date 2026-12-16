@@ -1,5 +1,5 @@
 import { choose, hydrate, Notice, problem } from "./config";
-import { documentID, previewNote, colors, writeNote, type Suggestion } from "./annotations";
+import { noteInventory, documentID, previewNote, colors, writeNote, type Suggestion } from "./annotations";
 import {
   type Mode,
   type Result,
@@ -29,7 +29,8 @@ export function studyView(
   const name = notes ? "AI 批注" : "AI 大纲";
   const root = el(panel, "section", "", "pl-study pl-" + mode);
   root.hidden = true;
-  const form = el(root, "details", "", "pl-setup");
+  const content = el(root, "div", "", "pl-study-scroll");
+  const form = el(content, "details", "", "pl-setup");
   form.open = true;
   const heading = el(form, "summary", name);
   const controls = row(form);
@@ -49,11 +50,11 @@ export function studyView(
   extra.setAttribute("aria-label", "补充要求");
   const hint = el(form, "div", "", "pl-meta");
   const submit = button(form, "生成" + name, () => void start(), "pl-primary");
-  const bar = row(root);
+  const bar = row(content);
   const message = status(bar);
   const stop = button(bar, "停止", () => active?.abort());
   stop.hidden = true;
-  const results = el(root, "div", "", "pl-results");
+  const results = el(content, "div", "", "pl-results");
   const actions = el(root, "div", "", "pl-study-actions");
   const win = panel.ownerDocument.defaultView;
   let data: Result = { sections: [], notes: [], coverage: "", usage: [] };
@@ -73,7 +74,9 @@ export function studyView(
   };
   const profile = () => choose("chat", state.model);
   const pages = () => range(reader, scope.value, Number(from.value), Number(to.value));
+  let syncChoices = () => {};
   function refresh() {
+    if (!active && !root.hidden) syncChoices();
     const p = profile();
     from.hidden = to.hidden = scope.value !== "range";
     for (const control of [scope, from, to, extra, submit]) control.disabled = !!active;
@@ -131,6 +134,7 @@ export function studyView(
     }
   }
   function draw() {
+    syncChoices = () => {};
     results.replaceChildren();
     actions.replaceChildren();
     const has = notes ? data.notes.length : data.sections.length;
@@ -157,22 +161,80 @@ export function studyView(
       outline(results, data.sections);
       return;
     }
+    const selection = el(actions, "label", "", "pl-note-select");
+    const all = el(selection, "input", "", "pl-note-all");
+    all.type = "checkbox";
+    const toggle = el(selection, "span");
+    const countLabel = el(selection, "span", "", "pl-meta");
     const write = button(actions, "写入所选", () => void save(), "pl-primary");
+    write.title = "仅新建高亮和评论，已写入内容请在 Zotero 中管理或删除。";
+    const choices: { box: HTMLInputElement; n: Suggestion }[] = [];
     const update = () => {
-      const count = data.notes.filter((n) => n.selected).length;
+      const count = choices.filter(({ n }) => n.selected).length;
+      all.disabled = !choices.length;
+      all.checked = !!count && count === choices.length;
+      all.indeterminate = count > 0 && count < choices.length;
+      toggle.textContent = all.checked ? "取消全选" : "全选";
+      countLabel.textContent = count + " / " + choices.length;
+      all.setAttribute(
+        "aria-label",
+        toggle.textContent + " · 已选 " + count + " 条，共 " + choices.length + " 条可选",
+      );
       write.textContent = "写入所选（" + count + "）";
       write.disabled = !count;
     };
-    el(actions, "div", "仅新建高亮和评论。已写入的批注请在 Zotero 中管理或删除。", "pl-meta");
+    all.onchange = () => {
+      if (active) return;
+      for (const { box, n } of choices) n.selected = box.checked = all.checked;
+      update();
+    };
+    const rows: { box: HTMLInputElement; n: Suggestion; status: HTMLElement }[] = [];
+    syncChoices = () => {
+      let inventory: ReturnType<typeof noteInventory> | undefined;
+      try {
+        inventory = noteInventory(reader, key);
+      } catch {
+        /* Pending notes remain readable. */
+      }
+      const seen = new Set(
+        rows.filter(({ n }) => n.saved && n.anchor).map(({ n }) => JSON.stringify(n.anchor!.position)),
+      );
+      choices.length = 0;
+      for (const { box, n, status } of rows) {
+        let reason = n.reason;
+        if (!n.saved && !reason) {
+          try {
+            if (!inventory) throw new Notice("只读或无法核对已有批注。");
+            inventory.check(n);
+            const id = JSON.stringify(n.anchor!.position);
+            if (seen.has(id)) throw new Notice("重复位置，已跳过。");
+            seen.add(id);
+          } catch (e) {
+            reason = problem(e);
+          }
+        }
+        box.disabled = !!reason || !n.anchor || !!n.saved;
+        if (box.disabled) n.selected = false;
+        else choices.push({ box, n });
+        box.checked = n.selected;
+        status.textContent = n.saved
+          ? "已写入"
+          : reason
+            ? "仅建议 · " + reason
+            : n.selection
+              ? "来自本机划选"
+              : "原句已核对";
+      }
+      update();
+    };
     for (const n of data.notes) {
       const block = el(results, "article", "", "pl-note");
       const head = row(block);
       const box = el(head, "input");
       box.type = "checkbox";
-      box.checked = n.selected;
-      box.disabled = !!n.reason || !n.anchor || !!n.saved;
       box.setAttribute("aria-label", "选择第 " + n.page + " 页批注");
       box.onchange = () => {
+        if (active || box.disabled) return;
         n.selected = box.checked;
         update();
       };
@@ -189,14 +251,9 @@ export function studyView(
       comment.oninput = () => {
         n.comment = comment.value;
       };
-      el(
-        block,
-        "div",
-        n.saved ? "已写入" : n.reason ? "仅建议 · " + n.reason : n.selection ? "来自本机划选" : "原句已核对",
-        "pl-meta",
-      );
+      rows.push({ box, n, status: el(block, "div", "", "pl-meta") });
     }
-    update();
+    syncChoices();
   }
   async function task(fn: (signal: AbortSignal) => Promise<void>) {
     if (active || disposed || runtime.stopped) return;
@@ -254,7 +311,7 @@ export function studyView(
       draw();
       form.open = false;
       message.textContent = "";
-      root.scrollTop = 0;
+      content.scrollTop = 0;
     });
   }
   function save() {
@@ -304,7 +361,7 @@ export function studyView(
       data.notes.unshift(note);
       draw();
       form.open = false;
-      root.scrollTop = 0;
+      content.scrollTop = 0;
       message.textContent = "已添加划选预览，请核对后勾选。";
     });
   }

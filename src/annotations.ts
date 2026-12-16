@@ -180,6 +180,52 @@ export async function previewNote(reader: ReaderHost, n: Suggestion, signal: Abo
 }
 
 const writing = new Set<string>();
+export function noteInventory(reader: ReaderHost, key: string) {
+  const item: PaperItem = Zotero.Items.get(reader.itemID);
+  if (
+    !item ||
+    attachmentKey(item) !== key ||
+    item.deleted ||
+    !item.isPDFAttachment?.() ||
+    !item.isEditable() ||
+    item.parentItem?.deleted ||
+    reader._isReadOnly?.() ||
+    reader._internalReader?._state?.readOnly ||
+    reader._internalReader?._annotationManager?._readOnly
+  )
+    throw new Notice("附件不可编辑或已切换。");
+  if (!["user", "group"].includes(item.library.libraryType)) throw new Notice("附件不可编辑。");
+  const existing = item.getAnnotations?.();
+  if (!existing) throw new Notice("无法检查已有批注。");
+  const pages = new Map<number, { text: string; rects: number[][] }[]>();
+  function record(pos: Position, text: string) {
+    if (!pos) return;
+    const list = pages.get(pos.pageIndex) ?? [];
+    list.push({ text: compact(text || ""), rects: pos.rects || [] });
+    pages.set(pos.pageIndex, list);
+  }
+  for (const old of existing) record(JSON.parse(old.annotationPosition), old.annotationText);
+  // Include native edits that have not yet been flushed to the item database.
+  for (const live of reader._internalReader?._annotationManager?._annotations ?? [])
+    record(live.position, live.text);
+  const document = documentID(reader);
+  return {
+    item,
+    check(n: Suggestion) {
+      if (!n.anchor || n.document !== document) throw new Notice("文档或位置已变化。");
+      const { position, text } = n.anchor;
+      for (const old of pages.get(position.pageIndex) ?? []) {
+        if (
+          old.text === compact(text) ||
+          old.rects.some((a) =>
+            position.rects.some((b) => validRect(a) && a.every((x, i) => Math.abs(x - b[i]) < 0.1)),
+          )
+        )
+          throw new Notice("此处已有批注，已跳过。");
+      }
+    },
+  };
+}
 export async function writeNote(
   reader: ReaderHost,
   key: string,
@@ -195,37 +241,10 @@ export async function writeNote(
     if (JSON.stringify(n.anchor) !== JSON.stringify(verified))
       throw new Notice("原文或坐标已变化，请重新生成。");
     const { text, position, sortIndex } = verified;
-    const item: PaperItem = Zotero.Items.get(reader.itemID);
-    if (
-      !item ||
-      attachmentKey(item) !== key ||
-      item.deleted ||
-      !item.isPDFAttachment?.() ||
-      !item.isEditable() ||
-      item.parentItem?.deleted ||
-      reader._isReadOnly?.() ||
-      reader._internalReader?._state?.readOnly ||
-      reader._internalReader?._annotationManager?._readOnly
-    )
-      throw new Notice("附件不可编辑或已切换。");
-    if (item.library.libraryType !== "user" && !(item.library.libraryType === "group" && groupConfirmed))
-      throw new Notice("需要群组确认。");
-    const existing = item.getAnnotations?.();
-    if (!existing) throw new Notice("无法检查已有批注。");
-    function rejectDuplicate(pos: Position, oldText: string) {
-      if (
-        pos?.pageIndex === position.pageIndex &&
-        (compact(oldText || "") === compact(text) ||
-          pos.rects?.some((a) =>
-            position.rects.some((b) => validRect(a) && a.every((x, i) => Math.abs(x - b[i]) < 0.1)),
-          ))
-      )
-        throw new Notice("此处已有批注，已跳过。");
-    }
-    for (const old of existing) rejectDuplicate(JSON.parse(old.annotationPosition), old.annotationText);
-    // Reader edits can be visible before Zotero's deferred database save.
-    for (const live of reader._internalReader?._annotationManager?._annotations ?? [])
-      rejectDuplicate(live.position, live.text);
+    const inventory = noteInventory(reader, key);
+    inventory.check(n);
+    const item = inventory.item;
+    if (item.library.libraryType === "group" && !groupConfirmed) throw new Notice("需要群组确认。");
     const newKey = Zotero.DataObjectUtilities.generateKey();
     const pageLabel = openPDF(reader).source(position.pageIndex).label || String(position.pageIndex + 1);
     if (

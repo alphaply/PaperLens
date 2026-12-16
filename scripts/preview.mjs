@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 // Standalone interactive demo. The real components use synthetic objects only.
 // CSP and the fetch replacement independently prevent any outgoing requests.
-function demo({ Readers, Runtime, batch, preferences }) {
+function demo({ Readers, Runtime, batch, preferences, research, detail }) {
   const prefs = new Map([
     [
       "extensions.paperlens.config.v1",
@@ -24,13 +24,42 @@ function demo({ Readers, Runtime, batch, preferences }) {
     ],
   ]);
   const items = Array.from({ length: 18 }, (_, n) => {
-    const fields = { title: "A study of sleep duration and working memory " + (n + 1) };
+    const fields = {
+      title:
+        n < 2
+          ? "Sleep duration and working memory"
+          : n === 2
+            ? "A daily diary study of sleep and memory"
+            : "A study of sleep duration and working memory " + (n + 1),
+      date: "2024",
+      abstractNote:
+        n === 2
+          ? "A diary study of 88 participants compared sleep quality with attention and working memory over four weeks."
+          : "",
+      DOI: n < 2 ? "10.1234/demo" : "",
+    };
+    const tags = [
+      { tag: "文献阅读", type: 0 },
+      { tag: "Sleep", type: 1 },
+    ];
     return {
       id: n + 1,
       key: "demo-" + n,
       libraryID: 1,
       library: { libraryType: "user" },
-      isRegularItem: () => true,
+      isRegularItem: () => n !== 17,
+      parentID: n === 17 ? 2 : undefined,
+      getAttachments: () => (n === 1 ? [18] : []),
+      getTags: () => tags.slice(),
+      addTag: (tag, type) => {
+        tags.push({ tag, type });
+        return true;
+      },
+      removeTag: (tag) => {
+        const index = tags.findIndex((t) => t.tag === tag);
+        if (index >= 0) tags.splice(index, 1);
+        return index >= 0;
+      },
       isEditable: () => true,
       isPDFAttachment: () => true,
       annotations: [],
@@ -62,6 +91,17 @@ function demo({ Readers, Runtime, batch, preferences }) {
     Services: { logins: { findLogins: () => [] } },
     Zotero: {
       Prefs: { get: (k) => prefs.get(k), set: (k, v) => prefs.set(k, v) },
+      Search: class {
+        addCondition() {}
+        async search() {
+          return [1, 2, 3];
+        }
+      },
+      PDFWorker: {
+        getFullText: async () => ({
+          text: "We followed 240 participants for eight weeks. Mean working memory scores were 71.2 and 78.6. Self-reported sleep may introduce measurement error.",
+        }),
+      },
       Items: { get: (id) => items[id - 1], getByLibraryAndKey: () => undefined },
       DataObjectUtilities: { generateKey: () => "DEMO" + String(++number).padStart(4, "0") },
       Annotations: {
@@ -81,7 +121,17 @@ function demo({ Readers, Runtime, batch, preferences }) {
       },
       launchURL: () => {},
     },
-    fetch: async () => {
+    fetch: async (url) => {
+      if (String(url).startsWith("https://api.crossref.org/works"))
+        return Response.json({
+          message: {
+            title: [items[0].getField("title")],
+            DOI: "10.1234/demo",
+            published: { "date-parts": [[2024]] },
+            abstract:
+              "We followed 240 participants for eight weeks to examine sleep duration and working memory.",
+          },
+        });
       throw Error("Offline");
     },
   });
@@ -93,6 +143,26 @@ function demo({ Readers, Runtime, batch, preferences }) {
   ];
   const runtime = new Runtime();
   runtime.ask = async (_, messages, signal, options) => {
+    if (messages[0].content.includes("中文文献阅读助手")) {
+      await wait(200);
+      const diary = messages[1].content.includes("diary");
+      return {
+        usage,
+        text: messages[0].content.includes("推荐")
+          ? JSON.stringify(["睡眠时长", "工作记忆", "认知表现", "纵向研究"])
+          : messages[0].content.includes("对比表")
+            ? JSON.stringify({
+                question: diary ? "睡眠质量与注意力" : "睡眠时长与工作记忆",
+                method: diary ? "睡眠日记" : "观察性随访",
+                evidence: diary ? "88 人，4 周" : "240 人，8 周",
+                finding: diary ? "材料未说明" : "两组均值相差 7.4 分",
+                limit: diary ? "材料未说明" : "自报数据可能引入误差",
+              })
+            : diary
+              ? "该研究以 88 名参与者的四周睡眠日记为依据，分析睡眠质量与注意力和工作记忆之间的关系。材料未报告具体结果。"
+              : "模拟研究随访了 240 名参与者，观察睡眠时长和工作记忆的关系。观察周期为八周，结论需结合原文核对。",
+      };
+    }
     if (options?.stream === false && messages[0].content.includes("只返回合法 JSON")) {
       await wait(180);
       const page = Number(messages[1].content.match(/PDF 第 (\d+) 页/)[1]);
@@ -193,10 +263,12 @@ function demo({ Readers, Runtime, batch, preferences }) {
   const settings = document.getElementById("settings");
   const normalConfirm = window.confirm;
   function show(page) {
-    settings.hidden = page !== "prefs";
+    settings.hidden = page !== "prefs" && page !== "detail";
     host.hidden = !settings.hidden;
     if (!settings.hidden) {
-      if (!settings.childElementCount) preferences(settings, runtime);
+      settings.replaceChildren();
+      if (page === "detail") detail(settings, items[0], runtime);
+      else preferences(settings, runtime);
       return;
     }
     reader.itemID = page === "empty" ? 1 : 2;
@@ -236,15 +308,30 @@ function demo({ Readers, Runtime, batch, preferences }) {
     }
   }
   for (const b of document.querySelectorAll("[data-page]")) b.onclick = () => show(b.dataset.page);
-  document.getElementById("batch").onclick = () => batch(runtime, document, items, "title");
+  document.getElementById("batch").onclick = () => batch(runtime, document, items.slice(0, 16), "title");
+  document.getElementById("toast").onclick = () => {
+    batch(runtime, document, items.slice(0, 16), "title");
+    const click = (name) =>
+      Array.from(document.querySelectorAll(".pl-batch button"))
+        .find((b) => b.textContent === name && !b.hidden)
+        ?.click();
+    click("继续新批次");
+    click("开始翻译");
+    click("转到后台");
+  };
+  for (const b of document.querySelectorAll("[data-work]"))
+    b.onclick = () =>
+      research(runtime, document, items.slice(0, b.dataset.work === "tags" ? 2 : 3), b.dataset.work);
+  document.getElementById("empty-abstract").onclick = () =>
+    batch(runtime, document, items.slice(0, 3), "abstractNote");
   show("example");
 }
 const built = await build({
   stdin: {
     contents:
-      'import {Readers} from "./src/reader"; import {Runtime} from "./src/runtime"; import {batch} from "./src/batch"; import {preferences} from "./src/preferences"; (' +
+      'import {Readers} from "./src/reader"; import {Runtime} from "./src/runtime"; import {batch,detail} from "./src/batch"; import {research} from "./src/researchView"; import {preferences} from "./src/preferences"; (' +
       demo.toString() +
-      ")({Readers,Runtime,batch,preferences});",
+      ")({Readers,Runtime,batch,preferences,research,detail});",
     resolveDir: process.cwd(),
     loader: "js",
   },
@@ -254,16 +341,17 @@ const built = await build({
   format: "iife",
   target: "es2022",
 });
-const path = join(tmpdir(), "paperlens-0.3.0-preview.html");
+const path = join(tmpdir(), "paperlens-0.4.0-preview.html");
 writeFileSync(
   path,
   `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'">
-<title>纸镜 0.3.0 · 离线预览</title>
-<style>:root{color-scheme:light dark}body{font:14px system-ui;background:light-dark(#eef1f7,#18191b);margin:12px}nav,#tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px}nav button{padding:5px 10px}[hidden]{display:none!important}#preview{display:flex;height:calc(100vh - 128px);min-height:320px;border:1px solid #80808044;background:Canvas;overflow:hidden}#paper{flex:1;overflow:auto;background:light-dark(#dde1e6,#23252b);padding:18px;box-sizing:border-box}#paper article{max-width:640px;margin:auto;padding:clamp(18px,4vw,64px);background:Canvas;font:17px/1.65 Georgia,serif}#paper small{font:12px system-ui;color:light-dark(#2863d6,#94baff)}#paper h1{font-size:1.85em;line-height:1.24}#paper h2{font-size:1.2em}#paper figure{display:grid;gap:12px;margin:25px 0}#paper figure b{color:white;background:#2863d6;padding:5px 12px}#settings{max-width:680px;margin:auto}#settings>.pl-prefs{background:Canvas;padding:15px;border-radius:15px}</style>
+<title>纸镜 0.4.0 · 离线预览</title>
+<style>:root:has(.pl-mini) :is(button,progress){height:26px!important;max-height:26px!important}nav button{height:auto!important;max-height:none!important}:root{color-scheme:light dark}body{font:14px system-ui;background:light-dark(#eef1f7,#18191b);margin:12px}nav,#tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px}nav button{padding:5px 10px}[hidden]{display:none!important}#preview{display:flex;height:calc(100vh - 180px);min-height:320px;border:1px solid #80808044;background:Canvas;overflow:hidden}#paper{flex:1;overflow:auto;background:light-dark(#dde1e6,#23252b);padding:18px;box-sizing:border-box}#paper article{max-width:640px;margin:auto;padding:clamp(18px,4vw,64px);background:Canvas;font:17px/1.65 Georgia,serif}#paper small{font:12px system-ui;color:light-dark(#2863d6,#94baff)}#paper h1{font-size:1.85em;line-height:1.24}#paper h2{font-size:1.2em}#paper figure{display:grid;gap:12px;margin:25px 0}#paper figure b{color:white;background:#2863d6;padding:5px 12px}#settings{max-width:680px;margin:auto}#settings>.pl-root{background:Canvas;padding:15px;border-radius:15px}</style>
 <nav>模拟数据 · 离线预览 <button data-page="empty">对话</button><button data-page="example">回答示例</button>
 <button data-page="outline">AI 大纲</button><button data-page="notes">AI 批注</button>
-<button id="batch">批量任务</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
+<button id="toast">后台提醒 · 限高 26px</button><button id="batch">批量任务</button>
+<button data-page="detail">空摘要详情</button><button id="empty-abstract">翻译原摘要</button><button data-work="summary">AI 中文摘要</button><button data-work="tags">AI 推荐标签</button><button data-work="compare">AI 文献对比</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
 <div id="tools"><span id="jump">模拟 PDF · 第 2 / 4 页</span></div><div id="preview"><main id="paper"><article>
 <small>RESEARCH ARTICLE　 /　 02</small><h1>Sleep duration and working memory</h1>
 <p>We followed 240 participants for eight weeks. Participants logged daily sleep duration and completed a weekly cognitive task.</p>

@@ -68,7 +68,7 @@ export async function saveSearch(name: Provider, key: string | null) {
   }
 }
 
-async function readResults(response: Response, signal: AbortSignal) {
+export async function readResults(response: Response, signal: AbortSignal) {
   const max = 512 * 1024;
   const large = new Notice("搜索结果过大，请缩小问题范围。");
   if (Number(response.headers.get("content-length")) > max) throw large;

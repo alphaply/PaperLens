@@ -213,6 +213,54 @@ test("window unload stops unpaid queued work and allows inspection after reopeni
   assert.equal(other.querySelector(".pl-overlay"), null);
 });
 
+test("toast never inherits native button or progress sizing, keyboard dismiss keeps job alive", async () => {
+  const { document, window } = parseHTML(
+    "<html><head><style>button,progress{height:22px!important}</style></head><body></body></html>",
+  );
+  const runtime = new Runtime();
+  const paper = item(50);
+  let resolve!: () => void;
+  let active!: AbortSignal;
+  runtime.ask = async (_, __, s) => {
+    active = s;
+    await new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { text: "后台翻译", usage };
+  };
+  batch(runtime, document, [paper], "title");
+  const click = (name: string) =>
+    Array.from(document.querySelectorAll("button"))
+      .find((b) => b.textContent === name)!
+      .click();
+  click("开始翻译");
+  click("转到后台");
+  const toast = document.querySelector<HTMLElement>(".pl-toast")!;
+  assert.equal(toast.localName, "div");
+  assert.equal(toast.hasAttribute("title"), false);
+  assert.equal(toast.querySelector("button,progress,[title]"), null);
+  assert.match(toast.textContent!, /处理中.*0 \/ 1.*剩余 1/);
+  const bar = toast.querySelector('[role="progressbar"]')!;
+  assert.equal(bar.getAttribute("aria-valuenow"), "0");
+  const open = toast.querySelector<HTMLElement>('[aria-label="打开翻译进度"]')!;
+  assert.equal(open.getAttribute("tabindex"), "0");
+  open.dispatchEvent(Object.assign(new window.Event("keydown"), { key: "Enter" }));
+  assert.equal(document.querySelector(".pl-mini"), null);
+  click("转到后台");
+  toast
+    .querySelector<HTMLElement>('[aria-label="关闭提醒"]')!
+    .dispatchEvent(Object.assign(new window.Event("keydown"), { key: " " }));
+  assert.ok(document.querySelector(".pl-mini[hidden]"));
+  assert.equal(active.aborted, false);
+  resolve();
+  await wait(20);
+  assert.equal(columnTitle(paper), "后台翻译");
+  assert.equal(bar.getAttribute("aria-valuenow"), "1");
+  progress(runtime, document);
+  assert.match(document.querySelector(".pl-box")!.textContent!, /已写入 1/);
+  await runtime.stop();
+  assert.equal(document.querySelector(".pl-overlay"), null);
+});
 test("background progress remains operable, reopens in another document and cleans up on runtime stop", async () => {
   const runtime = new Runtime();
   const { document } = parseHTML("<html><body></body></html>");

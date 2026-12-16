@@ -31,6 +31,13 @@ for (const anchor of [
   "https://api.tavily.com/search",
   "pl-context-window",
   "getPageData",
+  "pl-note-all",
+  "pl-toast-track",
+  "pl-research",
+  "pl-tag-list",
+  "pl-comparison",
+  "https://api.crossref.org/works",
+  "getFullText",
 ]) {
   assert.ok(code.includes(anchor), "Missing feature in bundled bootstrap: " + anchor);
 }

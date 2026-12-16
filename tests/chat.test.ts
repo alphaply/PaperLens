@@ -592,6 +592,94 @@ test("study tabs persist across collapse, require confirmation, preserve edits a
   readers.dispose();
   await runtime.stop();
 });
+test("note select-all handles mixed eligibility, tri-state, live read-only changes, failed saves and retries", async () => {
+  const { readers, reader, item, window, document, click, runtime } = setup();
+  const quotes = ["First observation.", "Second observation.", "Third observation."];
+  const chars = Array.from(quotes.join(" "), (c, i) => ({ c, rect: [5 * i, 200, 5 * i + 5, 210] }));
+  const writes: string[] = [];
+  let readOnly = false,
+    fail = true;
+  window.confirm = () => true;
+  Object.assign(item, {
+    isPDFAttachment: () => true,
+    isEditable: () => !readOnly,
+    library: { libraryType: "user" },
+    getAnnotations: () => [
+      { annotationPosition: JSON.stringify({ pageIndex: 0, rects: [] }), annotationText: quotes[2] },
+    ],
+  });
+  reader._internalReader = {
+    _primaryView: {
+      _iframeWindow: {
+        PDFViewerApplication: {
+          pdfViewer: { currentPageNumber: 1 },
+          pdfDocument: { numPages: 1, getPageData: async () => ({ viewBox: [0, 0, 600, 800], chars }) },
+        },
+      },
+    },
+  };
+  Zotero.DataObjectUtilities = { generateKey: () => "ABCDEF12" };
+  Zotero.Items.getByLibraryAndKey = () => false;
+  Zotero.Annotations = {
+    saveFromJSON: async (_: unknown, n: any) => {
+      if (n.text === quotes[1] && fail) throw Error("simulated");
+      writes.push(n.text);
+    },
+  };
+  runtime.ask = async () => ({
+    usage,
+    text: JSON.stringify(
+      [...quotes, "Missing quote.", quotes[1]].map((quote) => ({ quote, page: 1, comment: "评注" })),
+    ),
+  });
+  readers.reveal(reader, "notes");
+  click("生成AI 批注");
+  await tick();
+  const all = () => document.querySelector<HTMLInputElement>(".pl-note-all")!;
+  const inputs = () => Array.from(document.querySelectorAll<HTMLInputElement>(".pl-note input"));
+  const change = (input: HTMLInputElement, val: boolean) => {
+    input.checked = val;
+    input.dispatchEvent(new window.Event("change"));
+  };
+  assert.deepEqual(
+    inputs().map((b) => !!b.disabled),
+    [false, false, true, true, true],
+  );
+  change(inputs()[0], true);
+  assert.equal(all().indeterminate, true);
+  change(all(), true);
+  assert.deepEqual(
+    inputs().map((b) => b.checked),
+    [true, true, false, false, false],
+  );
+  assert.equal(all().indeterminate, false);
+  assert.equal(writes.length, 0);
+  assert.match(document.querySelector(".pl-note-select")!.textContent!, /取消全选.*2 \/ 2/);
+  change(all(), false);
+  assert.ok(inputs().every((b) => !b.checked));
+  readOnly = true;
+  click("对话");
+  click("批注");
+  assert.ok(all().disabled);
+  readOnly = false;
+  click("对话");
+  click("批注");
+  change(all(), true);
+  click("写入所选（2）");
+  await tick();
+  assert.deepEqual(writes, [quotes[0]]);
+  assert.equal(inputs()[0].disabled, true);
+  assert.equal(all().checked, true);
+  assert.match(document.querySelector(".pl-note-select")!.textContent!, /1 \/ 1/);
+  fail = false;
+  click("写入所选（1）");
+  await tick();
+  assert.deepEqual(writes, quotes.slice(0, 2));
+  assert.ok(all().disabled);
+  assert.equal(all().indeterminate, false);
+  readers.dispose();
+  await runtime.stop();
+});
 test("two readers, stream continuity, separate attachment state, tab teardown and unavailable docking", async () => {
   const { document, reader, readers, window, runtime, item, click, state } = setup();
   window.confirm = () => true;

@@ -1,6 +1,7 @@
 import { batch, detachTask, detail, progress } from "./batch";
 import { listeners, openSettings } from "./config";
-import { columnTitle } from "./library";
+import { closeResearch, research } from "./researchView";
+import { columnTitle, standalone } from "./library";
 import { preferences } from "./preferences";
 import { Readers } from "./reader";
 import { Runtime } from "./runtime";
@@ -62,6 +63,7 @@ function detach(host: HTMLElement) {
 }
 function onMainWindowUnload({ window }: Main) {
   const doc = window.document;
+  closeResearch(doc);
   detachTask(doc);
   currentReaders?.unload(doc);
   for (const host of mounted.keys()) if (host.ownerDocument === doc) detach(host);
@@ -116,6 +118,12 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
           icon,
           menus: [
             ...commands,
+            ...(["summary", "tags", "compare"] as const).map((mode) => ({
+              menuType: "menuitem",
+              l10nID: "paperlens-" + mode,
+              onCommand: (event: Event, context: { items: PaperItem[] }) =>
+                research(app, (event.target as Element).ownerDocument, context.items, mode),
+            })),
             {
               menuType: "menuitem",
               l10nID: "paperlens-progress",
@@ -135,7 +143,10 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
       sidenav: { icon, l10nID: "paperlens-side" },
       onItemChange: ({ body, item, tabType, setEnabled }: Section) =>
         setEnabled(
-          tabType === "reader" || !!body.closest("item-details[data-tab-id]") || !!item?.isRegularItem(),
+          tabType === "reader" ||
+            !!body.closest("item-details[data-tab-id]") ||
+            !!item?.isRegularItem() ||
+            !!(item && standalone(item)),
         ),
       onDestroy: ({ body }: Section) => detach(body),
       onRender: ({ body, item, tabType }: Section) => {
@@ -146,7 +157,8 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
           const reader = Zotero.Reader.getByTabID(tab);
           if (reader?.itemID) mounted.set(body, readers.launcher(body, reader));
           else body.textContent = "请等待阅读器加载后重新打开纸镜。";
-        } else if (tabType === "library" && item?.isRegularItem()) detail(body, item, app);
+        } else if (tabType === "library" && item && (item.isRegularItem() || standalone(item)))
+          detail(body, item, app);
       },
     });
     if (!readers.paneID) throw Error("PaperLens section registration failed");

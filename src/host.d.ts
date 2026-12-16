@@ -3,6 +3,7 @@ declare const Zotero: any;
 declare const Services: any;
 declare const Components: any;
 declare const IOUtils: {
+  stat?(path: string): Promise<{ size: number; lastModified: number }>;
   exists(path: string): Promise<boolean>;
   readJSON(path: string): Promise<unknown>;
   writeJSON(path: string, value: unknown, options: { tmpPath: string }): Promise<void>;
@@ -14,6 +15,14 @@ interface PaperItem {
   libraryID: number;
   parentID?: number;
   parentItem?: PaperItem;
+  getAttachments?(): number[];
+  fileExists?(): Promise<boolean>;
+  getFilePathAsync?(): Promise<string | false>;
+  readonly attachmentText?: Promise<string | undefined | null>;
+  readonly attachmentModificationTime?: Promise<number | undefined>;
+  getTags?(): { tag: string; type?: number }[];
+  addTag?(name: string, type?: number): boolean;
+  removeTag?(name: string): boolean;
   getAnnotations?(): Array<{ annotationText: string; annotationPosition: string }>;
   isAttachment?(): boolean;
   isPDFAttachment?(): boolean;

@@ -18,7 +18,7 @@ export function replaceTranslation(extra: string, field: Field, value: string) {
   return extra + (extra && !extra.endsWith("\n") ? newline : "") + names[field] + ": " + clean;
 }
 
-function standalone(item: PaperItem) {
+export function standalone(item: PaperItem) {
   return (
     !item.parentID &&
     !item.isRegularItem() &&
@@ -26,7 +26,7 @@ function standalone(item: PaperItem) {
       (item.attachmentContentType === "application/pdf" || /\.pdf$/i.test(item.attachmentFilename ?? "")))
   );
 }
-function attachmentTitle(item: PaperItem) {
+export function attachmentTitle(item: PaperItem) {
   const title = item.getField("title")?.trim() ?? "";
   const meaningful = (s: string) =>
     s &&
@@ -199,7 +199,7 @@ async function save(item: PaperItem, expected: string, next: string) {
 // Manual edits, automatic writes and undo share the same commit queue. Check
 // identity, rights and the full snapshot only once a job reaches its head.
 let pending = Promise.resolve();
-function commit<T>(action: () => Promise<T>) {
+export function commit<T>(action: () => Promise<T>) {
   const result = pending.then(action);
   pending = result.then(
     () => {},

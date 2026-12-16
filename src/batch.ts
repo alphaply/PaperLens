@@ -1,3 +1,5 @@
+import { research } from "./researchView";
+import { targets, current, type Reference } from "./materials";
 import { cancellable } from "./ai/transport";
 import { Notice, choose, hydrate, openSettings, problem } from "./config";
 import {
@@ -36,6 +38,7 @@ export function detachTask(doc: Document) {
 export class TranslationTask {
   model = choose("translate");
   entries: Entry[];
+  missing: Reference[] = [];
   skipped: string;
   concurrency = 3;
   running?: AbortController;
@@ -49,6 +52,7 @@ export class TranslationTask {
     public field: Field,
   ) {
     const { jobs, skipped } = plan(items, field);
+    if (field === "abstractNote") this.missing = targets(items).refs.filter((r) => !r.info.abstract.trim());
     this.entries = jobs.map((job) => ({ job, stage: "待翻译" }));
     this.skipped =
       Array.from(skipped, ([k, n]) => k + " " + n).join(" · ") || (!items.length ? "未选择条目" : "");
@@ -219,7 +223,7 @@ export function batch(runtime: Runtime, doc: Document, items: PaperItem[], field
 }
 function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   task.detach();
-  const { outer, box } = overlay(doc, "纸镜 · " + (task.field === "title" ? "标题" : "摘要") + "翻译");
+  const { outer, box } = overlay(doc, "纸镜 · " + (task.field === "title" ? "标题翻译" : "翻译原摘要"));
   outer.classList.add("pl-batch");
   el(
     box,
@@ -234,8 +238,14 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   .pl-batch.pl-root progress::-moz-progress-bar {background:#2863d6;border-radius:4px}
   .pl-batch .pl-jobs {max-height:34vh;overflow:auto;user-select:text}
   .pl-batch .pl-jobs>div {padding-block:7px;border-bottom:1px solid var(--pl-border)}
-  .pl-root.pl-batch.pl-mini {display:block;inset:auto 16px 20px auto;max-width:calc(100vw - 32px);background:transparent}
-  .pl-root.pl-batch .pl-toast {display:block;border:1px solid var(--pl-border);background:Canvas;color:CanvasText;border-radius:14px;box-shadow:0 5px 22px #173e6d29;padding:12px 16px;white-space:normal;text-align:start}
+  .pl-root.pl-batch[hidden],:root:has(#tabs-deck > .deck-selected:not(#zotero-pane)) .pl-root.pl-batch.pl-mini {display:none!important}
+  .pl-root.pl-batch.pl-mini {display:block;inset:auto 1em 1em auto;max-width:calc(100vw - 2em);background:transparent;pointer-events:none}
+  .pl-root.pl-batch .pl-toast {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;box-sizing:border-box;width:min(25em,calc(100vw - 2em));height:auto;max-height:85vh;overflow:auto;pointer-events:auto;border:1px solid var(--pl-border);background:Canvas;color:CanvasText;border-radius:12px;box-shadow:0 5px 22px #173e6d29;padding:.7em;white-space:normal;text-align:start;line-height:1.55}
+  .pl-root.pl-batch .pl-toast [role=button]{padding:.2em .45em;border-radius:6px;cursor:pointer;min-width:0}
+  .pl-root.pl-batch .pl-toast [role=button]:hover{background:var(--pl-subtle)}
+  .pl-root.pl-batch .pl-toast-track {display:block;height:.46em;margin:.55em 0;background:color-mix(in srgb,CanvasText 12%,transparent);border-radius:1em;overflow:hidden}
+  .pl-root.pl-batch .pl-toast-track>div{height:100%;background:var(--accent-blue,#2863d6)}
+  .pl-root.pl-batch .pl-toast .pl-meta{font-size:.92em;white-space:normal;overflow-wrap:anywhere}
   `,
   );
   const model = task.model;
@@ -254,16 +264,42 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   el(
     box,
     "p",
-    "本批待翻译 " +
-      total +
-      " 条。" +
+    (total ? "本批待翻译 " + total + " 条。" : "没有可翻译的原文。") +
       (model ? "仅将原文发送给 " + model.name + "（" + model.baseURL + "）。" : "请先设置模型。"),
   );
   if (task.skipped) el(box, "div", "已跳过 · " + task.skipped, "pl-meta");
+  const generate = task.missing.length
+    ? button(
+        box,
+        "AI 生成中文摘要（" + task.missing.length + " 篇无原摘要）",
+        () => {
+          if (task.running) return;
+          try {
+            const items = task.missing.map(current);
+            task.detach();
+            research(task.runtime, doc, items, "summary");
+          } catch (e) {
+            label.hidden = false;
+            label.textContent = problem(e);
+          }
+        },
+        total ? "" : "pl-primary",
+      )
+    : undefined;
+  if (generate)
+    el(
+      box,
+      "div",
+      "翻译需要已有原摘要。可从 PDF、粘贴材料、同库候选或公开摘要生成，先审阅再写入。",
+      "pl-meta",
+    );
   el(
     box,
     "div",
-    "普通文献写入 Extra，群组先预览，确认写入后成员可见。独立 PDF 标题为空或通用标签时发送文件名，译名只存本机，原文件和条目不变。",
+    "普通文献写入 Extra，群组先预览，确认写入后成员可见。" +
+      (task.field === "title"
+        ? "独立 PDF 标题为空或通用标签时发送文件名，译名只存本机，原文件和条目不变。"
+        : ""),
     "pl-meta",
   );
   const setup = row(box);
@@ -288,18 +324,43 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   if (!model) button(controls, "模型设置", openSettings);
   const shrink = button(controls, "转到后台", () => mini(true));
   const close = button(controls, "关闭", () => task.detach());
-  const toast = button(outer, "翻译进度", () => mini(false), "pl-toast");
-  toast.textContent = "";
-  toast.setAttribute("aria-label", "打开翻译进度");
-  toast.setAttribute("aria-live", "polite");
-  const caption = el(toast, "strong");
-  const meter = el(toast, "progress");
-  const detail = status(toast);
+  const toast = el(outer, "div", "", "pl-toast");
+  function toastAction(label: string, click: () => void) {
+    const node = el(toast, "div");
+    node.tabIndex = 0;
+    node.setAttribute("role", "button");
+    node.setAttribute("aria-label", label);
+    node.onclick = click;
+    node.onkeydown = (e) => {
+      if (e.key === "Escape") {
+        outer.hidden = true;
+        e.stopPropagation();
+      }
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) click();
+      }
+    };
+    return node;
+  }
+  toast.onclick = (e) => {
+    if (e.target === toast) mini(false);
+  };
+  const open = toastAction("打开翻译进度", () => mini(false));
+  const caption = el(open, "strong");
+  const meter = el(open, "div", "", "pl-toast-track");
+  meter.setAttribute("role", "progressbar");
+  const fill = el(meter, "div");
+  const detail = status(open);
+  toastAction("关闭提醒", () => {
+    outer.hidden = true;
+  }).textContent = "×";
   function mini(yes: boolean) {
     outer.classList.toggle("pl-mini", yes);
     box.hidden = yes;
     toast.hidden = !yes;
-    if (yes) toast.focus();
+    if (yes) open.focus();
     else {
       task.refresh();
       shrink.focus();
@@ -320,6 +381,7 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   };
   task.refresh = () => {
     const busy = !!task.running;
+    if (generate) generate.disabled = busy;
     const failed = task.entries.filter((e) => e.error).length;
     const done = task.entries.filter((e) => !["待翻译", "翻译中", "写入中"].includes(e.stage)).length;
     const summary =
@@ -333,11 +395,16 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
     caption.textContent = "纸镜翻译 · " + (busy ? "处理中" : task.notice || "等待开始");
     detail.textContent = summary + " · 失败 " + failed + " · 待确认 " + task.approvals.length;
     label.textContent = caption.textContent + "\n" + detail.textContent + " · 已写入 " + task.changes.length;
-    for (const p of [bar, meter]) {
-      p.max = total || 1;
-      p.value = done;
-      p.setAttribute("aria-label", summary);
-    }
+    bar.max = total || 1;
+    bar.value = done;
+    bar.setAttribute("aria-label", summary);
+    fill.style.width = (total ? (100 * done) / total : 0) + "%";
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", String(total || 1));
+    meter.setAttribute("aria-valuenow", String(done));
+    meter.setAttribute("aria-label", summary);
+    bar.hidden = !total;
+    label.hidden = !total;
     setup.hidden = !task.pending.length;
     count.disabled = busy;
     start.hidden = busy || !model || !task.pending.length;
@@ -373,6 +440,18 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
 }
 export function detail(host: HTMLElement, item: PaperItem, runtime: Runtime) {
   const panel = root(host);
+  const shortcuts = row(panel);
+  button(
+    shortcuts,
+    "AI 生成中文摘要",
+    () => research(runtime, host.ownerDocument, [item], "summary"),
+    "pl-primary",
+  );
+  button(shortcuts, "AI 推荐标签", () => research(runtime, host.ownerDocument, [item], "tags"));
+  if (!item.isRegularItem()) {
+    el(panel, "div", "独立 PDF 支持生成并复制摘要，标签将追加到此附件。", "pl-meta");
+    return;
+  }
   for (const field of ["title", "abstractNote"] as const) {
     const job = snapshot(item, field);
     const value = translation(job.extra, field);
@@ -383,9 +462,20 @@ export function detail(host: HTMLElement, item: PaperItem, runtime: Runtime) {
       el(original, "summary", "查看原摘要");
       el(original, "div", job.text, "pl-text");
     }
-    el(panel, "div", value || "暂无译文", "pl-text");
+    el(
+      panel,
+      "div",
+      value ||
+        (field === "abstractNote" && !job.text
+          ? "暂无原摘要，可从 PDF、同库记录或粘贴材料生成。"
+          : "暂无译文"),
+      "pl-text",
+    );
     const actions = row(panel);
-    if (!value && job.text) button(actions, "翻译", () => batch(runtime, host.ownerDocument, [item], field));
+    if (!value && job.text)
+      button(actions, field === "abstractNote" ? "翻译原摘要" : "翻译", () =>
+        batch(runtime, host.ownerDocument, [item], field),
+      );
     if (item.isEditable())
       button(actions, "编辑", () => {
         actions.hidden = true;
