@@ -130,7 +130,30 @@ function visibleContent(emit: (delta: string) => void) {
   };
 }
 
-export async function completion(response: Response, signal: AbortSignal, stream: boolean, onText?: (delta: string) => void) {
+// Only explicit public text fields on streamed deltas are eligible. Do not
+// serialize arbitrary reasoning objects, encrypted blocks or tool arguments.
+function privateBlock(value: Dict): boolean {
+  return "encrypted_content" in value || "encrypted" in value || "redacted" in value ||
+    (typeof value.type === "string" && /encrypt|redact|private|hidden|opaque|signature/i.test(value.type));
+}
+function thinkingText(delta: Dict): string | undefined {
+  if (privateBlock(delta)) return;
+  for (const field of [delta.reasoning_content, delta.reasoning, delta.reasoning_summary, delta.summary]) {
+    if (object(field) && privateBlock(field)) continue;
+    const summary = object(field) ? field.summary : field;
+    if (typeof summary === "string" && summary.trim()) return summary;
+    if (!Array.isArray(summary)) continue;
+    let text = "";
+    for (const part of summary.slice(0, 16)) {
+      if (!object(part) || part.type !== "summary_text" || privateBlock(part)) continue;
+      if (typeof part.text === "string") text = (text + part.text.slice(-2048)).slice(-2048);
+    }
+    if (text.trim()) return text;
+  }
+}
+
+export async function completion(response: Response, signal: AbortSignal, stream: boolean,
+  onText?: (delta: string) => void, onThinking?: (delta: string) => void) {
   const type = response.headers.get("content-type")?.toLowerCase() ?? "";
   // Some proxies label SSE as JSON. frames() sniffs the wire format and
   // accepts a complete JSON response too, without a second request.
@@ -165,6 +188,10 @@ export async function completion(response: Response, signal: AbortSignal, stream
     if (message.content != null) {
       if (typeof message.content !== "string") invalid();
       if (message.content) visible(message.content);
+    }
+    if (!text && first.delta && onThinking) {
+      const thought = thinkingText(message);
+      if (thought) onThinking(thought);
     }
     if (message.tool_calls != null) appendCalls(calls, message.tool_calls, streaming);
     if (first.finish_reason != null) {

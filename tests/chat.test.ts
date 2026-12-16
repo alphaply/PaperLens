@@ -1175,7 +1175,7 @@ test("stop, truncated SSE, re-selection and changed attachments cannot publish o
   assert.equal(result(), "甲乙");
   assert.match(document.querySelector(".pl-foot")!.textContent!, /已停止。 未完成/);
   assert.ok(
-    Array.from(document.querySelectorAll(".pl-foot button"))
+    Array.from(document.querySelectorAll<HTMLButtonElement>(".pl-foot button"))
       .find((b) => b.textContent === "预览批注")
       ?.hasAttribute("hidden"),
   );
@@ -1257,5 +1257,193 @@ test("a late React toolbar can replace the entire slot, including when the windo
   render();
   await tick();
   assert.equal(doc.querySelector(".pl-reader-tools"), null);
+  await runtime.stop();
+});
+
+test("real selection SSE keeps temporary thinking separate, clears at first answer and preserves reasoning token accounting", async (t) => {
+  const { readers, runtime, event, config, click, document, copies, state } = setup();
+  Object.assign(config.profiles[0], { model: "group/deepseek", effort: "high" });
+  Object.assign(config, { translationEffort: "deepseek", selectionThinking: "expanded" });
+  Zotero.Utilities.randomString = () => "fixture";
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+  const calls = mock(t, response, jsonAnswer(undefined, "解释正文"), jsonAnswer(undefined, "正常问答"));
+  const emit = (s: string) => controller.enqueue(new TextEncoder().encode(s));
+  readers.selection(event);
+  click("翻译");
+  assert.deepEqual(calls[0].body.thinking, { type: "disabled" });
+  assert.equal(calls[0].body.reasoning_effort, undefined);
+  emit(delta({ reasoning_content: "暂时内容 <img src=untrusted> **纯文本**" }));
+  await tick();
+  const panel = document.querySelector<HTMLElement>(".pl-thinking")!;
+  const preview = panel.querySelector<HTMLElement>(".pl-thinking-text")!;
+  assert.ok(!panel.hidden && !preview.hidden);
+  assert.match(panel.textContent!, /思考中 · \d+ 秒/);
+  assert.match(preview.textContent!, /暂时内容.*纯文本/);
+  assert.equal(preview.querySelector("img,strong"), null);
+  assert.ok(document.querySelector<HTMLButtonElement>('.pl-answer [aria-label="复制结果"]')!.disabled);
+  click("收起", panel);
+  assert.equal(preview.textContent, "");
+  emit(delta({ reasoning: "临时补充" }));
+  await tick();
+  click("临时查看", panel);
+  assert.match(preview.textContent!, /临时补充/);
+  emit(delta({ reasoning: "X".repeat(6000) + "临时尾部" }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(preview.textContent!.length, 2048);
+  assert.match(preview.textContent!, /临时尾部$/);
+  emit(delta({ content: "**正文**" }));
+  await tick();
+  assert.equal(preview.textContent, "");
+  assert.equal(document.querySelector(".pl-thinking"), null);
+  assert.equal(document.querySelector(".pl-result")!.textContent, "**正文**");
+  emit(
+    delta({ reasoning: "迟到推理" }) +
+      delta({ content: "完成" }, "stop") +
+      'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":13,"completion_tokens_details":{"reasoning_tokens":9}}}\n\ndata: [DONE]\n\n',
+  );
+  await tick();
+  assert.equal(runtime.ledger.rows.length, 1);
+  assert.equal(runtime.ledger.rows[0].reasoning, 9);
+  assert.equal(document.querySelector(".pl-result strong")?.textContent, "正文");
+  click("复制结果");
+  assert.deepEqual(copies, ["**正文**完成"]);
+  click("送到侧栏");
+  assert.equal(state.turns[0].answer, "**正文**完成");
+  assert.equal(state.turns[0].rounds[0].reasoning, 9);
+  click("解释");
+  await tick();
+  assert.equal(calls[1].body.reasoning_effort, "high");
+  assert.ok(!("thinking" in calls[1].body));
+  assert.equal(document.querySelector(".pl-result")!.textContent, "解释正文");
+  await runtime.ask(
+    { ...config.profiles[0], apiKey: "" },
+    [{ role: "user", content: "普通问题" }],
+    new AbortController().signal,
+  );
+  assert.equal(calls[2].body.reasoning_effort, "high");
+  assert.ok(!("thinking" in calls[2].body));
+  assert.doesNotMatch(
+    JSON.stringify([copies, config, runtime.ledger.rows, state.turns, calls.map((c) => c.body)]) +
+      document.body.textContent,
+    /暂时内容|临时尾部|迟到推理|临时补充/,
+  );
+  readers.dispose();
+  await runtime.stop();
+});
+
+test("collapsed, status-only and thinking-only selection termination erase data before any late update", async () => {
+  const { readers, reader, runtime, event, config, click, document, state } = setup();
+  const jobs: Array<{ emit: (s: string) => void; abort: AbortSignal; fail: () => void }> = [];
+  runtime.ask = async (_, __, signal, options) =>
+    new Promise((_, reject) => {
+      jobs.push({ emit: options!.onThinking!, abort: signal, fail: () => reject(Error("不可展示")) });
+    });
+  readers.selection(event);
+  const panel = () => document.querySelector<HTMLElement>(".pl-thinking")!;
+  const preview = () => panel().querySelector<HTMLElement>(".pl-thinking-text")!;
+  click("解释");
+  jobs[0].emit("不可展示");
+  assert.equal(preview().textContent, "");
+  click("临时查看", panel());
+  const old = preview();
+  assert.equal(old.textContent, "不可展示");
+  jobs[0].emit("尾段");
+  click("停止", document.querySelector(".pl-answer")!);
+  assert.equal(old.textContent, "");
+  await tick();
+  assert.equal(panel(), null);
+  assert.equal(document.querySelector(".pl-result")!.textContent, "");
+  assert.ok(document.querySelector<HTMLButtonElement>('.pl-answer [aria-label="复制结果"]')!.disabled);
+  assert.match(document.querySelector(".pl-foot")!.textContent!, /已停止/);
+  Object.assign(config, { selectionThinking: "status" });
+  click("翻译");
+  jobs[1].emit("不可展示");
+  assert.match(panel().textContent!, /思考中/);
+  assert.equal(preview().textContent, "");
+  assert.ok(panel().querySelector("button")!.hidden);
+  jobs[1].fail();
+  await tick();
+  assert.equal(panel(), null);
+  assert.doesNotMatch(document.body.textContent!, /不可展示/);
+  Object.assign(config, { selectionThinking: "expanded" });
+  click("翻译");
+  jobs[2].emit("不可展示");
+  const prior = preview();
+  click("解释");
+  assert.equal(prior.textContent, "");
+  assert.ok(jobs[2].abort.aborted);
+  jobs[2].emit("迟到");
+  jobs[3].emit("新片段");
+  assert.equal(preview().textContent, "新片段");
+  reader.itemID = 88;
+  jobs[3].emit("切换后");
+  assert.equal(document.querySelector(".pl-answer"), null);
+  reader.itemID = 1;
+  click("翻译");
+  jobs[4].emit("关闭");
+  const before = preview();
+  click("关闭结果");
+  assert.equal(before.textContent, "");
+  click("解释");
+  jobs[5].emit("卸载");
+  const last = preview();
+  readers.dispose();
+  for (const job of jobs) {
+    job.emit("迟到");
+    job.fail();
+  }
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(last.textContent, "");
+  assert.equal(state.turns.length, 0);
+  assert.equal(runtime.active.size, 0);
+  assert.equal(document.querySelector(".pl-answer"), null);
+  await runtime.stop();
+});
+
+test("thought-only SSE length and disconnect leave no result, preserve reported token counts and never replay", async (t) => {
+  const { readers, runtime, event, config, click, document, copies, state } = setup();
+  Object.assign(config, { selectionThinking: "expanded" });
+  Zotero.Utilities.randomString = () => "fixture";
+  const thought = delta({ reasoning_content: "模拟临时状态" });
+  const truncated =
+    thought +
+    delta({}, "length") +
+    'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":15,"completion_tokens_details":{"reasoning_tokens":15}}}\n\ndata: [DONE]\n\n';
+  const stream = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } });
+  const requests = mock(t, stream(truncated), stream(thought));
+  readers.selection(event);
+  for (const [title, notice] of [
+    ["翻译", /长度限制/],
+    ["解释", /流意外中断/],
+  ] as const) {
+    click(title);
+    await tick();
+    assert.match(document.querySelector(".pl-foot")!.textContent!, notice);
+    assert.equal(document.querySelector(".pl-thinking"), null);
+    assert.equal(document.querySelector(".pl-result")!.textContent, "");
+    assert.ok(document.querySelector<HTMLButtonElement>('.pl-answer [aria-label="复制结果"]')!.disabled);
+    assert.ok(
+      Array.from(document.querySelectorAll<HTMLButtonElement>(".pl-foot button")).find((b) => b.textContent === "预览批注")!
+        .hidden,
+    );
+  }
+  assert.equal(runtime.ledger.rows.length, 1);
+  assert.equal(runtime.ledger.rows[0].reasoning, 15);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(copies, []);
+  assert.equal(state.turns.length, 0);
+  assert.doesNotMatch(
+    JSON.stringify([runtime.ledger.rows, config, requests.map((r) => r.body)]) + document.body.textContent,
+    /模拟临时状态/,
+  );
+  readers.dispose();
   await runtime.stop();
 });

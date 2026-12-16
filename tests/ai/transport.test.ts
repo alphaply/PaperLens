@@ -156,3 +156,17 @@ test("only explicit stream rejection before output can fall back to JSON, withou
   assert.deepEqual(pieces,["完成","partial"]);
   assert.equal(sent.length,6);
 });
+
+test("unsupported thinking controls fail once with a local diagnostic and persist through stream-only fallback",async t=>{
+  const refusal=(param:string)=>Response.json({error:{param,message:"private model detail"}},{status:422});
+  const sent=mock(t,refusal("thinking.type"),refusal("reasoning_effort"),Response.json({error:{param:"stream"}},{status:400}),answer());
+  for(const translationEffort of ["deepseek","none"] as const) {
+    await assert.rejects(chat(profile,messages,{translationEffort}),(e:Error)=>/任务分配.*翻译推理/.test(e.message)&&!/private/.test(e.message));
+  }
+  assert.equal(sent.length,2);
+  await chat(profile,messages,{translationEffort:"deepseek"});
+  assert.equal(sent.length,4);
+  assert.deepEqual(sent[3].body.thinking,{type:"disabled"});
+  assert.equal(sent[3].body.stream,false);
+  assert.ok(!("reasoning_effort" in sent[3].body));
+});

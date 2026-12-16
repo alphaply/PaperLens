@@ -80,10 +80,14 @@ async function httpError(response: Response, signal: AbortSignal) {
   if (status === 400 || status === 422) {
     message = "请检查模型名及视觉、工具和推理参数。";
     const body: unknown = await cancellable(response.json(), signal).catch(() => null);
-    if (object(body) && object(body.error)) {
-      const { param, message: detail } = body.error;
+    if (object(body)) {
+      const error = object(body.error) ? body.error : body;
+      const param = error.param;
+      const detail = typeof body.error === "string" ? body.error : error.message;
       const hint = typeof param === "string" ? param : typeof detail === "string" ? detail : "";
-      if (/reasoning_effort/i.test(hint)) message = "请检查 reasoning_effort 档位或关闭推理参数后重试。";
+      const reasoning = hint + " " + (typeof detail === "string" ? detail : "");
+      if (/reasoning_effort|\bthinking\b/i.test(reasoning))
+        message = "请核对网关支持的 thinking 或 reasoning_effort 参数。翻译请在「任务分配 → 翻译推理」切换兼容选项，其他任务请检查模型配置。";
       else if (/stream_options|include_usage/i.test(hint)) return new AIError("服务不支持 stream_options。", "stream_options");
       else if ((param === "stream" && !detail) ||
         (typeof detail === "string" && (!param || param === "stream") &&

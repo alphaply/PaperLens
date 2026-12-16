@@ -137,3 +137,50 @@ test("inline reasoning markers split across frames cannot appear in previews or 
   assert.equal(parts.join(""),"\n译文 <think> literal正文");
   assert.equal(sent.length,3);
 });
+
+test("translation overrides are per request, never modify the shared profile or request more output",async t=>{
+  const shared = {...profile,model:"group/deepseek",effort:"high"};
+  const modes = [undefined,"follow","omit","deepseek","none","low","medium","high","custom:fast_v2"] as const;
+  const sent = mock(t,...modes.map(()=>answer()),answer(),answer(),answer());
+  for(const [index,mode] of modes.entries()){
+    await chat(shared,messages,{translationEffort:mode,onThinking:()=>assert.fail("unexpected thinking")});
+    const expected = (mode===undefined || mode==="follow") ? {reasoning_effort:"high"}
+      : mode==="omit"?{}:mode==="deepseek"?{thinking:{type:"disabled"}}:{reasoning_effort:mode?.replace("custom:","")};
+    assert.deepEqual(sent[index].body,{model:shared.model,messages,stream:true,stream_options:{include_usage:true},...expected});
+  }
+  const disabled={...shared,effortEnabled:false};
+  await chat(disabled,messages,{translationEffort:"low"});
+  await chat(disabled,messages);
+  await chat(shared,messages);
+  assert.equal(sent.at(-3)!.body.reasoning_effort,"low");
+  assert.ok(!("reasoning_effort" in sent.at(-2)!.body));
+  assert.equal(sent.at(-1)!.body.reasoning_effort,"high");
+  assert.equal(shared.effort,"high");
+  assert.ok(!("thinking" in shared));
+});
+
+test("only explicit public delta text before the answer may enter the temporary view",async t=>{
+  const chunks = [
+    {reasoning_content:"片段甲",reasoning:"duplicate"},
+    {reasoning:"片段乙"},
+    {reasoning:{summary:[{type:"summary_text",text:"片段丙"},{type:"hidden",text:"secret"}]}},
+    {reasoning_summary:"片段丁"},
+    {summary:"片段戊"},
+    {reasoning_details:[{type:"reasoning.encrypted",data:"secret"}],encrypted_content:"secret"},
+    {reasoning:{type:"encrypted",summary:"secret"}},
+    {reasoning:{type:"reasoning.redacted",summary:"secret"}},
+    {reasoning_content:"secret",type:"reasoning.encrypted"},
+    {reasoning_summary:[{type:"summary_text",encrypted:true,text:"secret"}]},
+    {reasoning_content:{private:"secret"},signature:"secret"},
+    {content:"<think>secret"},
+    {content:"</think>answer"},
+    {reasoning_content:"secret"},
+  ];
+  const sent=mock(t,sse(chunks.map(c=>delta(c)).join("")+"data: [DONE]\n\n"));
+  const preview:string[]=[],final:string[]=[];
+  const result=await chat(profile,messages,{onThinking:v=>preview.push(v),onText:v=>final.push(v)});
+  assert.deepEqual(preview,["片段甲","片段乙","片段丙","片段丁","片段戊"]);
+  assert.deepEqual(final,["answer"]);
+  assert.equal(result.text,"answer");
+  assert.doesNotMatch(JSON.stringify([result,sent[0].body]),/secret|片段/);
+});

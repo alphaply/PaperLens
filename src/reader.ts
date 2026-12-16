@@ -4,7 +4,8 @@ import { ReaderToolbars } from "./toolbar";
 import { attachDock } from "./dock";
 import { documentID, selectedPosition } from "./annotations";
 import { changed, mountChat, type ReadingTab } from "./chat";
-import { Notice, choose, hydrate, openSettings, problem } from "./config";
+import { thinkingPreview } from "./thinking";
+import { Notice, choose, hydrate, openSettings, problem, settings } from "./config";
 import { Sessions, type Selection, type Turn } from "./session";
 import type { Runtime } from "./runtime";
 import { action, copyText, icon, readingRoot } from "./readingView";
@@ -173,6 +174,7 @@ export class Readers {
         openSettings();
         return;
       }
+      const { translationEffort, selectionThinking } = settings();
       const doc = event.doc;
       const key = reader._iframe ?? doc;
       this.answers.get(key)?.();
@@ -207,6 +209,8 @@ export class Readers {
       const foot = el(layer, "div", "", "pl-foot");
       const note = status(foot);
       const waiting = el(body, "div", "", "pl-waiting");
+      const thinking = thinkingPreview(body, selectionThinking ?? "collapsed", started);
+      c.signal.addEventListener("abort", thinking.clear, { once: true });
       const live = doc.createTextNode("");
       const tail = () => body.scrollHeight - body.clientHeight - body.scrollTop < 28;
       const stillHere = () => pending && layer.isConnected && valid() && !this.runtime.stopped;
@@ -220,7 +224,9 @@ export class Readers {
             " · " +
             Math.floor((Date.now() - started) / 1000) +
             " 秒";
-          note.textContent = "正在" + title + "…";
+          note.textContent = thinking.tick()
+            ? "等待" + (title === "翻译" ? "译文" : "解读") + "…"
+            : "正在" + title + "…";
           timer = setTimeout(paint, 1000);
           return;
         }
@@ -285,9 +291,16 @@ export class Readers {
             c.signal,
             {
               stream: true,
+              translationEffort: title === "翻译" ? translationEffort : undefined,
+              onThinking: (delta) => {
+                if (!pending || c.signal.aborted || answer || !delta) return;
+                if (!stillHere()) return close();
+                thinking.push(delta);
+              },
               onText: (delta) => {
                 if (!pending || c.signal.aborted || !delta) return;
                 if (!stillHere()) return close();
+                thinking.clear();
                 answer += delta;
                 if (!painted) {
                   clearTimeout(timer);
@@ -318,6 +331,8 @@ export class Readers {
       } finally {
         pending = false;
         clearTimeout(timer);
+        c.signal.removeEventListener("abort", thinking.clear);
+        thinking.clear();
         this.runtime.release(c);
         if (layer.isConnected) {
           const offset = body.scrollTop;

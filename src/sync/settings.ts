@@ -1,3 +1,4 @@
+import { validDisplay, validEffort, type TranslationPrefs } from "../translation";
 import { type Profile, validWindow } from "../ai/types";
 import { modelAddress } from "../modelAddress";
 import { SyncError } from "./errors";
@@ -8,7 +9,7 @@ const flags = ["vision", "tools", "effortEnabled"] as const;
 
 export type SyncProfile = Pick<Profile,
   "id" | "name" | "model" | "baseURL" | "effort" | "contextWindow" | typeof flags[number]>;
-export type SyncSettings = {
+export type SyncSettings = TranslationPrefs & {
   profiles: SyncProfile[];
   tasks: Partial<Record<typeof tasks[number], string>>;
   targetLanguage?: string;
@@ -56,7 +57,7 @@ function list<T>(value: unknown, limit: number, convert: (item: unknown) => T): 
 // Reject unrecognized keys in the wire format to avoid silently dropping future data.
 function project(input: unknown, strict: boolean): SyncSettings {
   const fields = (value: unknown, keys: readonly string[]) => row(value, strict ? keys : undefined);
-  const data = fields(input, ["profiles", "tasks", "targetLanguage", "prompts", "glossary"]);
+  const data = fields(input, ["profiles", "tasks", "translationEffort", "selectionThinking", "targetLanguage", "prompts", "glossary"]);
   const ids = new Set<string>();
   const profiles = list(data.profiles, 256, item => {
     const p = fields(item, ["id", "name", "baseURL", "model", "effort", "contextWindow", ...flags]);
@@ -88,6 +89,14 @@ function project(input: unknown, strict: boolean): SyncSettings {
     if (id === undefined || id === "") continue;
     requireValid(typeof id === "string" && ids.has(id));
     result.tasks[task] = id;
+  }
+  if (data.translationEffort !== undefined) {
+    requireValid(validEffort(data.translationEffort));
+    result.translationEffort = data.translationEffort;
+  }
+  if (data.selectionThinking !== undefined) {
+    requireValid(validDisplay(data.selectionThinking));
+    result.selectionThinking = data.selectionThinking;
   }
   if (data.targetLanguage !== undefined) result.targetLanguage = text(data.targetLanguage, 128);
   if (data.prompts !== undefined) result.prompts = list(data.prompts, 256, item => {
@@ -140,7 +149,7 @@ export function restoreSnapshot(raw: string): SyncSettings {
 export function diffSettings(local: SyncSettings, remote: SyncSettings) {
   const left = project(local, false);
   const right = project(remote, false);
-  const sections = ["profiles", "tasks", "targetLanguage", "prompts", "glossary"] as const;
+  const sections = ["profiles", "tasks", "translationEffort", "selectionThinking", "targetLanguage", "prompts", "glossary"] as const;
   const changes = sections.filter(key => JSON.stringify(left[key]) !== JSON.stringify(right[key]))
     .map(field => ({ field, local: left[field], remote: right[field] }));
   const addresses = new Map(left.profiles.map(p => [p.id, p.baseURL]));

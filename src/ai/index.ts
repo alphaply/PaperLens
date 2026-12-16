@@ -1,3 +1,4 @@
+import { validEffort } from "../translation";
 import { addUsage, readUsage } from "./pricing";
 import { completion } from "./protocol";
 import { MAX_TOOL_ROUNDS, validateBatch, whitelist } from "./tools";
@@ -33,8 +34,14 @@ export async function chat(p: Profile, messages: Message[], options: Options = {
   const allowed = whitelist(p.tools === false ? [] : options.tools ?? []);
   const payload: Dict = { model, messages: history, stream };
   if (stream) payload.stream_options = { include_usage: true };
-  const effort = p.effort?.trim();
-  if (p.effortEnabled !== false && effort && effort !== "default") payload.reasoning_effort = effort;
+  // Task overrides are per call. Never mutate a model shared by chat or explanation.
+  const policy = options.translationEffort ?? "follow";
+  if (!validEffort(policy)) throw new AIError("请在任务分配中检查翻译推理设置。");
+  if (policy === "follow") {
+    const effort = p.effort?.trim();
+    if (p.effortEnabled !== false && effort && effort !== "default") payload.reasoning_effort = effort;
+  } else if (policy === "deepseek") payload.thinking = { type: "disabled" };
+  else if (policy !== "omit") payload.reasoning_effort = policy.startsWith("custom:") ? policy.slice(7) : policy;
   if (allowed.size) {
     payload.tools = Array.from(allowed.values(), ({ name, description, parameters }) => ({
       type: "function", function: { name, description, parameters },
@@ -44,15 +51,20 @@ export async function chat(p: Profile, messages: Message[], options: Options = {
   const rates = p.price && { ...p.price };
   let text = "", total: Usage | undefined;
   let round = 0, received = false;
+  const answer = (delta: string) => {
+    received = true;
+    onText?.(delta);
+  };
+  const thinking = options.onThinking && ((delta: string) => {
+    received = true;
+    options.onThinking?.(delta);
+  });
   while (true) {
     check(signal);
     let result;
     try {
       result = await request(url, key, JSON.stringify(payload), signal,
-        (response, current) => completion(response, current, payload.stream === true, delta => {
-          received = true;
-          onText?.(delta);
-        }));
+        (response, current) => completion(response, current, payload.stream === true, answer, thinking));
     } catch (error) {
       // Only a rejected request can drop an explicitly identified optional
       // parameter. Never replay a started completion or strip reasoning_effort.

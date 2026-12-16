@@ -1,4 +1,13 @@
-import { chat, listModels, lookupPrice, type Message, type Profile, type Tool, type Usage } from "./ai/index";
+import {
+  chat,
+  listModels,
+  lookupPrice,
+  type Options,
+  type Message,
+  type Profile,
+  type Tool,
+  type Usage,
+} from "./ai/index";
 import { AIError } from "./ai/transport";
 import { Notice } from "./config";
 import { flushWrites } from "./library";
@@ -57,12 +66,9 @@ export class Runtime {
     p: Profile,
     messages: Message[],
     signal: AbortSignal,
-    options: {
-      onText?: (delta: string) => void;
-      onTool?: (name: string) => void;
+    options: Pick<Options, "translationEffort" | "onThinking" | "onText" | "onTool" | "stream"> & {
       onRound?: (usage: Usage) => void;
       item?: PaperItem;
-      stream?: boolean;
     } = {},
   ) {
     if (signal.aborted || this.stopped) throw new Notice("已停止。");
@@ -74,6 +80,8 @@ export class Runtime {
         tools,
         stream: options.stream,
         onText: options.onText,
+        translationEffort: options.translationEffort,
+        onThinking: options.onThinking,
         onTool: options.onTool,
         onUsage: (u) => {
           this.ledger.add(p.id, id, u);

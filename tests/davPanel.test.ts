@@ -529,3 +529,19 @@ test("网络、鉴权与损坏响应只显示安全说明，异常后丢弃旧�
   }
   assert.equal(ui.writes.length, 0);
 });
+
+test("translation prefs appear in review, apply independently of profile Effort and restore a previous version",async t=>{
+  const ui=setup(t);
+  ui.seed({...remote,translationEffort:"none",selectionThinking:"status"});
+  ui.login();
+  await ui.click("预览并拉取");
+  assert.match(ui.text(),/翻译推理.*关闭思考 · Effort none/s);
+  assert.match(ui.text(),/仅显示状态/);
+  assert.equal(settings().translationEffort,undefined);
+  await ui.click("确认拉取并替换本机配置");
+  assert.equal(settings().translationEffort,"none");
+  assert.equal(settings().selectionThinking,"status");
+  await ui.click("预览恢复本机备份");
+  await ui.click("确认恢复");
+  assert.deepEqual(settings(),original);
+});

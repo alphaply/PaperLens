@@ -1,4 +1,12 @@
 import { address, hydrate, Notice, problem, removeProfile, saveProfile, settings, type Task } from "./config";
+import {
+  displayLabels,
+  effortLabels,
+  effortHint,
+  validDisplay,
+  validEffort,
+  type TranslationPrefs,
+} from "./translation";
 import { validWindow } from "./ai/types";
 import { searchSettings } from "./search";
 import type { Profile } from "./ai/index";
@@ -284,6 +292,50 @@ export function preferences(
   el(taskForm, "strong", "为各项任务选择模型");
   el(taskForm, "div", "未指定时使用列表中的第一个配置。", "pl-meta");
   const assignments = el(taskForm, "div", "", "pl-form");
+  const reasoning = el(assignments, "div", "", "pl-translation");
+  const effortBox = field(reasoning, "翻译推理", "pl-translation-effort");
+  const mode = el(effortBox, "select");
+  mode.id = "pl-translation-effort";
+  mode.setAttribute("aria-label", "翻译推理");
+  for (const [key, label] of Object.entries(effortLabels)) option(mode, label, key);
+  option(mode, "手动输入档位", "custom");
+  const manual = config.translationEffort?.startsWith("custom:");
+  mode.value = manual ? "custom" : (config.translationEffort ?? "follow");
+  const customEffort = input(effortBox, "自定义翻译档位", manual ? config.translationEffort?.slice(7) : "");
+  customEffort.id = "pl-translation-custom";
+  customEffort.maxLength = 24;
+  const why = el(effortBox, "div", "", "pl-meta");
+  why.id = "pl-translation-hint";
+  mode.setAttribute("aria-describedby", why.id);
+  function updateReasoning() {
+    customEffort.hidden = mode.value !== "custom";
+    why.textContent = effortHint(mode.value);
+  }
+  mode.onchange = updateReasoning;
+  updateReasoning();
+  el(
+    effortBox,
+    "div",
+    "只影响选文翻译、文库标题和原摘要翻译。选文解释仍用翻译模型原配置，问答等任务不变。",
+    "pl-meta",
+  );
+  const displayBox = field(reasoning, "选文思考", "pl-selection-thinking");
+  const display = el(displayBox, "select");
+  display.id = "pl-selection-thinking";
+  display.setAttribute("aria-label", "选文思考");
+  for (const [key, label] of Object.entries(displayLabels)) option(display, label, key);
+  display.value = config.selectionThinking ?? "collapsed";
+  el(displayBox, "div", "仅在翻译或解释时临时展示服务返回的思考片段，正文到达即清除。", "pl-meta");
+  function translationPrefs(): TranslationPrefs {
+    const effort = mode.value === "custom" ? "custom:" + customEffort.value.trim() : mode.value;
+    if (!validEffort(effort))
+      throw new Notice("自定义翻译档位须以小写字母开头，限 1–24 个小写字母、数字、连字符或下划线。");
+    if (!validDisplay(display.value)) throw new Notice("请选择选文思考展示方式。");
+    return {
+      translationEffort: effort === "follow" ? undefined : effort,
+      selectionThinking: display.value === "collapsed" ? undefined : display.value,
+    };
+  }
   const assignment: Partial<Record<Task, HTMLSelectElement>> = {};
   for (const [task, title] of [
     ["translate", "翻译"],
@@ -298,6 +350,7 @@ export function preferences(
     if (!saved) option(select, "当前新配置", id);
     select.value = tasks[task] ?? "";
     assignment[task] = select;
+    if (task === "translate") assignments.append(reasoning);
   }
   const taskActions = row(taskForm);
   const taskNote = status(taskForm);
@@ -363,6 +416,7 @@ export function preferences(
       async (signal) => {
         check(signal);
         checkUnchanged();
+        const translation = translationPrefs();
         const p = read();
         requireModel(p);
         if (!p.price) {
@@ -371,11 +425,15 @@ export function preferences(
           check(signal);
           checkUnchanged();
         }
-        await saveProfile(p, {
-          translate: assignment.translate!.value || undefined,
-          chat: assignment.chat!.value || undefined,
-          image: assignment.image!.value || undefined,
-        });
+        await saveProfile(
+          p,
+          {
+            translate: assignment.translate!.value || undefined,
+            chat: assignment.chat!.value || undefined,
+            image: assignment.image!.value || undefined,
+          },
+          translation,
+        );
         if (container.isConnected && !signal.aborted)
           preferences(
             host,

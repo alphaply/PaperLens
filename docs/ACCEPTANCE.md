@@ -131,6 +131,14 @@ S4 明细：第 1 轮输入 5,000、缓存 0、输出 500（推理 200）；第 
 
 ### 自动化验证
 
+2026-12-16，PaperLens 0.4.2 通过严格类型检查、182 项离线测试、构建与更新清单校验。安装包共 103,396 字节，SHA-256 为 `cd740ae9278ee97b5d6e0d896ed2adf796621da7f121ee289fb302583aae46a0`。
+
+- [请求参数测试](../tests/ai/protocol.test.ts)核对跟随、忽略、两种关闭格式、手动档位和同一模型的请求隔离。[批量测试](../tests/batch.test.ts)检查翻译配置更改和写入前复验。
+- [选文测试](../tests/chat.test.ts)覆盖分片、手动与自动展开、仅显示状态、迟到的响应、计费和清理。离线演示已核对[任务分配保存](screenshots/effort-042.png)、[临时片段](screenshots/thinking-042.png)、[译文开始](screenshots/answer-042.png)和译文到达前手动停止。模拟演示默认展开，插件默认收起。
+- [配置同步测试](../tests/sync/settings.test.ts)和[面板测试](../tests/davPanel.test.ts)覆盖新旧配置、字段校验、差异提示与备份恢复。旧版 0.4.1 严格校验同步字段，使用新偏好前应先升级其他设备。
+
+### 0.4.1 历史记录
+
 2026-12-16，PaperLens 0.4.1 通过严格类型检查、172 项离线测试、构建与更新清单校验。安装包共 99,912 字节，SHA-256 为 `2c2e0a29249b782cbb881c9152f71ad8e53afe2e551b89824c79a26729abb6c1`。
 
 - [阅读器测试](../tests/chat.test.ts)和[启动测试](../tests/bootstrap.test.ts)覆盖同步挂载、补挂已打开的 PDF、工具栏重绘、单击切换和关闭、重新启用及清理。在模拟工具栏中检查了[正常宽度](screenshots/toolbar-041.png)、窄窗口和[深色模式](screenshots/toolbar-dark-041.png)。
@@ -196,3 +204,4 @@ SHA-256 `aeba1fc6233997f98723b22652fb76eb9a15b96a7ca81202deae855b18965f6a`
 | 空摘要生成、同库 PDF、公开查询和原生标签写入 | Windows / macOS Zotero 10 | 待测 | 核对来源、目标条目、原标签及群组权限 | — |
 | 批注全选与翻译提醒 | Windows / macOS Zotero 10 | 待测 | 高 DPI、窄窗口、已写入与不可定位建议 | — |
 | 0.4.1 阅读器工具栏与流式翻译 | Windows / macOS Zotero 10 | 待测 | 旧标签页热更新、独立窗口、其他插件并排、实际网关首段延迟和停止 | — |
+| 0.4.2 翻译推理与展示偏好 | Windows / macOS Zotero 10 | 待测 | 核对网关参数支持、思考片段展示及跨设备同步 | — |

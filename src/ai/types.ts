@@ -50,6 +50,8 @@ export type Tool = {
 };
 
 export type Options = {
+  translationEffort?: import("../translation").TranslationEffort;
+  onThinking?: (delta: string) => void;
   signal?: AbortSignal;
   onText?: (delta: string) => void;
   tools?: Tool[];

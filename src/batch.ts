@@ -1,7 +1,8 @@
 import { research } from "./researchView";
 import { targets, current, type Reference } from "./materials";
 import { cancellable } from "./ai/transport";
-import { Notice, choose, hydrate, openSettings, problem } from "./config";
+import { effortLabel } from "./translation";
+import { Notice, settings, choose, hydrate, openSettings, problem } from "./config";
 import {
   plan,
   checkPending,
@@ -25,6 +26,7 @@ type Entry = {
   stage: "待翻译" | "翻译中" | "写入中" | "已写入" | "待确认" | "失败" | "已撤销";
   answer?: string;
   partial?: string;
+  thinking?: boolean;
   change?: Change;
   error?: string;
   usage?: string;
@@ -38,6 +40,13 @@ export function detachTask(doc: Document) {
 
 export class TranslationTask {
   model = choose("translate");
+  readonly effort = settings().translationEffort;
+  private configChanged() {
+    return (
+      this.effort !== settings().translationEffort ||
+      JSON.stringify(this.model) !== JSON.stringify(choose("translate"))
+    );
+  }
   entries: Entry[];
   missing: Reference[] = [];
   skipped: string;
@@ -92,13 +101,13 @@ export class TranslationTask {
     try {
       const selected = this.model;
       if (mode === "run") {
-        if (!selected || JSON.stringify(selected) !== JSON.stringify(choose("translate")))
-          throw new Notice("模型配置已变化，请重新选择条目并核对服务。");
+        if (!selected || this.configChanged()) throw new Notice("模型配置已变化，请重新选择条目并核对服务。");
         if (!Number.isInteger(this.concurrency) || this.concurrency < 1 || this.concurrency > 8)
           throw new Notice("并发须为 1 至 8。");
         Zotero.Prefs.set(pref, this.concurrency, true);
         for (const entry of queue) {
           entry.stage = "待翻译";
+          entry.thinking = false;
           entry.error = entry.partial = entry.answer = entry.usage = undefined;
         }
       }
@@ -131,8 +140,7 @@ export class TranslationTask {
               }
               if (signal.aborted) break;
               checkPending(job);
-              if (JSON.stringify(selected) !== JSON.stringify(choose("translate")))
-                throw new Notice("模型配置已变化，请重新开始。");
+              if (this.configChanged()) throw new Notice("模型配置已变化，请重新开始。");
               entry.stage = "翻译中";
               this.refresh();
               const result = await cancellable(
@@ -145,8 +153,22 @@ export class TranslationTask {
                   signal,
                   {
                     stream: true,
+                    translationEffort: this.effort,
+                    onThinking: () => {
+                      if (
+                        signal.aborted ||
+                        this.running !== c ||
+                        entry.stage !== "翻译中" ||
+                        entry.thinking ||
+                        entry.partial
+                      )
+                        return;
+                      entry.thinking = true;
+                      this.preview(entry);
+                    },
                     onText: (delta) => {
                       if (!delta || signal.aborted || this.running !== c || entry.stage !== "翻译中") return;
+                      entry.thinking = false;
                       entry.partial = (entry.partial ?? "") + delta;
                       this.preview(entry);
                     },
@@ -154,10 +176,12 @@ export class TranslationTask {
                 ),
                 signal,
               );
+              entry.thinking = false;
               if (signal.aborted) {
                 entry.stage = "待翻译";
                 break;
               }
+              if (this.configChanged()) throw new Notice("翻译配置已变化，未写入，请重新开始。");
               entry.partial = undefined;
               entry.answer = result.text;
               entry.usage = describe(result.usage);
@@ -178,6 +202,7 @@ export class TranslationTask {
               entry.stage = "已写入";
             }
           } catch (e) {
+            entry.thinking = false;
             if (profile) entry.stage = signal.aborted ? "待翻译" : "失败";
             if (!signal.aborted) entry.error = problem(e);
           }
@@ -281,6 +306,7 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
     (total ? "本批待翻译 " + total + " 条。" : "没有可翻译的原文。") +
       (model ? "仅将原文发送给 " + model.name + "（" + model.baseURL + "）。" : "请先设置模型。"),
   );
+  if (total) el(box, "div", "翻译推理 · " + effortLabel(task.effort), "pl-meta");
   if (task.skipped) el(box, "div", "已跳过 · " + task.skipped, "pl-meta");
   const generate = task.missing.length
     ? button(
@@ -340,7 +366,15 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
     live.clear();
   };
   const paint = (entry: Entry, node: HTMLElement) => {
-    if (entry.partial && !box.hidden && node.isConnected) {
+    if (box.hidden || !node.isConnected) return;
+    if (entry.thinking && !entry.partial) {
+      node.dataset.thinking = "";
+      node.textContent = "思考中…";
+    } else if (entry.partial) {
+      if (node.hasAttribute("data-thinking")) {
+        node.removeAttribute("data-thinking");
+        node.replaceChildren();
+      }
       const follow = node.scrollHeight - node.clientHeight - node.scrollTop < 20;
       const text = node.firstChild as Text | null;
       if (text) text.appendData(entry.partial.slice(text.length));
@@ -351,7 +385,7 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   task.preview = (entry) => {
     const node = live.get(entry);
     if (!node || box.hidden) return;
-    if (!node.textContent) paint(entry, node);
+    if (!node.textContent || node.hasAttribute("data-thinking")) paint(entry, node);
     else if (timer === undefined)
       timer = setTimeout(() => {
         timer = undefined;
@@ -481,6 +515,7 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
       if (entry.stage === "翻译中") {
         const partial = el(line, "div", entry.partial ?? "", "pl-text pl-partial");
         live.set(entry, partial);
+        if (entry.thinking) paint(entry, partial);
         partial.scrollTop = partial.scrollHeight;
       } else if (entry.partial) el(line, "div", "未完成 · " + entry.partial, "pl-text pl-partial");
       if (entry.answer) el(line, "div", entry.answer, "pl-text");

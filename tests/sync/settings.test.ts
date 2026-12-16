@@ -115,3 +115,18 @@ test("address changes including a path on the same origin require credentials, w
   assert.doesNotMatch(JSON.stringify(diff), /SECRET/);
   assert.deepEqual(diffSettings(local, clean), { changes: [], needsCredentials: [] });
 });
+
+test("translation controls and display policy are whitelisted, legacy snapshots stay compatible",()=>{
+  const local={...clean,translationEffort:"deepseek",selectionThinking:"expanded"} as const;
+  const dirty={...local,thinking:{type:"disabled"},answer:"private",reasoning_content:"private",temporary:"private"};
+  const wire=serializeSettings(dirty);
+  assert.doesNotMatch(wire+createSnapshot(dirty),/private|disabled|temporary|reasoning_content/);
+  assert.deepEqual(parseSettings(wire),local);
+  assert.deepEqual(restoreSnapshot(createSnapshot(local)),local);
+  assert.deepEqual(restoreSnapshot(createSnapshot(clean)),clean);
+  assert.deepEqual(diffSettings(clean,local).changes.map(c=>c.field),["translationEffort","selectionThinking"]);
+  assert.deepEqual(diffSettings(clean,local).needsCredentials,[]);
+  for(const extra of [{translationEffort:"__proto__"},{translationEffort:{type:"disabled"}},{translationEffort:"custom:"+"a".repeat(25)},{translationEffort:"custom:bad\nvalue"},{selectionThinking:"secret"},{selectionThinking:true},{thinking:{}}]){
+    assert.throws(()=>parseSettings(JSON.stringify({version:1,settings:{...clean,...extra}})),SyncError);
+  }
+});

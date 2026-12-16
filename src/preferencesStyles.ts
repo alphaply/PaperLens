@@ -40,6 +40,10 @@ export const preferencesStyles = `
   accent-color:var(--pl-accent); padding:0; margin:0; cursor:pointer;
 }
 .pl-root.pl-prefs .pl-meta {font-size:12px; color:var(--pl-muted)}
+.pl-root.pl-prefs .pl-translation {grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:start;row-gap:12px;padding-block:5px 12px;border-bottom:1px solid var(--pl-border)}
+.pl-root.pl-prefs .pl-translation>label {padding-block:7px}
+.pl-root.pl-prefs .pl-translation>div {min-width:0;display:grid;gap:5px}
+.pl-root.pl-prefs .pl-translation .pl-meta {line-height:1.5;overflow-wrap:anywhere}
 .pl-root.pl-prefs .pl-error {color:var(--pl-danger)}
 .pl-root.pl-prefs .pl-risk {color:var(--pl-risk)}
 .pl-root.pl-prefs :is([role=status],.pl-risk):empty {display:none}

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
+import { answer as jsonAnswer, delta, mock, sse } from "./ai/fixtures";
 import { batch, progress, TranslationTask } from "../src/batch";
 import { plan, columnTitle, write, undo } from "../src/library";
 import { Runtime } from "../src/runtime";
@@ -384,5 +385,56 @@ test("a rejected abstract stream remains incomplete until a clean retry complete
   assert.equal(task.entries[0].stage, "已写入");
   assert.match(paper.getField("extra"), /整包中文摘要/);
   assert.doesNotMatch(paper.getField("extra"), /半句/);
+  await runtime.stop();
+});
+
+test("batch translation uses task policy, never keeps thought text, revalidates the task before dispatch and write", async (t) => {
+  const key = "extensions.paperlens.config.v1";
+  const before = prefs.get(key);
+  t.after(() => prefs.set(key, before));
+  const config = JSON.parse(before);
+  Object.assign(config.profiles[0], { model: "group/deepseek", effort: "high" });
+  const change = (value: string) => prefs.set(key, JSON.stringify({ ...config, translationEffort: value }));
+  change("none");
+  const runtime = new Runtime();
+  Zotero.Utilities = { randomString: () => "test" };
+  const one = item(90),
+    two = item(91),
+    three = item(92);
+  const sent = mock(
+    t,
+    sse(delta({ reasoning_content: "不可展示" }) + delta({ content: "标题译文" }, "stop")),
+    jsonAnswer(undefined, "摘要译文"),
+  );
+  const task = new TranslationTask(runtime, [one], "title");
+  let status = false;
+  task.preview = (e) => {
+    if (e.thinking) status = true;
+    assert.doesNotMatch(JSON.stringify(e), /不可展示/);
+  };
+  await task.execute("run");
+  assert.equal(status, true);
+  assert.equal(sent[0].body.reasoning_effort, "none");
+  assert.equal(columnTitle(one), "标题译文");
+  assert.doesNotMatch(JSON.stringify([task.entries, prefs.get(key), runtime.ledger.rows]), /不可展示/);
+  const stale = new TranslationTask(runtime, [two], "abstractNote");
+  change("deepseek");
+  await stale.execute("run");
+  assert.match(stale.notice, /配置已变化/);
+  assert.equal(sent.length, 1);
+  const abstract = new TranslationTask(runtime, [two], "abstractNote");
+  await abstract.execute("run");
+  assert.deepEqual(sent[1].body.thinking, { type: "disabled" });
+  assert.ok(!("reasoning_effort" in sent[1].body));
+  assert.match(two.getField("extra"), /摘要译文/);
+  const running = new TranslationTask(runtime, [three], "title");
+  runtime.ask = async () => {
+    change("low");
+    return { text: "过时译文", usage };
+  };
+  await running.execute("run");
+  assert.equal(running.entries[0].stage, "失败");
+  assert.equal(columnTitle(three), "");
+  assert.equal(running.approvals.length, 0);
   await runtime.stop();
 });

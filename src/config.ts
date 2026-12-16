@@ -1,9 +1,10 @@
 import type { Profile } from "./ai/index";
+import { validDisplay, validEffort, type TranslationPrefs } from "./translation";
 import { modelAddress, modelAddressHint } from "./modelAddress";
 
 export type Saved = Omit<Profile, "apiKey">;
 export type Task = "translate" | "chat" | "image";
-export type Settings = { profiles: Saved[]; tasks: Partial<Record<Task, string>> };
+export type Settings = TranslationPrefs & { profiles: Saved[]; tasks: Partial<Record<Task, string>> };
 const pref = "extensions.paperlens.config.v1";
 const host = "chrome://zotero";
 const realm = (id: string) => "PaperLens API " + id;
@@ -28,10 +29,19 @@ export function settings(): Settings {
   if (!raw) return { profiles: [], tasks: {} };
   const config = JSON.parse(raw);
   if (!Array.isArray(config.profiles) || !config.tasks) throw new Notice("模型配置损坏，请恢复本地备份。");
+  verifyTranslation(config);
   return config;
+}
+function verifyTranslation(value: TranslationPrefs) {
+  if (
+    (value.translationEffort !== undefined && !validEffort(value.translationEffort)) ||
+    (value.selectionThinking !== undefined && !validDisplay(value.selectionThinking))
+  )
+    throw new Notice("翻译推理设置无效，请检查任务分配。");
 }
 export const listeners = new Set<() => void>();
 export function writeSettings(config: Settings) {
+  verifyTranslation(config);
   const profiles = config.profiles.map(
     ({ id, name, model, baseURL, vision, tools, effort, effortEnabled, contextWindow, price }) => ({
       id,
@@ -51,6 +61,8 @@ export function writeSettings(config: Settings) {
     pref,
     JSON.stringify({
       profiles,
+      translationEffort: config.translationEffort,
+      selectionThinking: config.selectionThinking,
       tasks: { translate: translate || undefined, chat: chat || undefined, image: image || undefined },
     }),
     true,
@@ -80,7 +92,8 @@ export function hydrate(p: Saved): Profile {
   const old = login(p.id);
   return { ...p, baseURL, apiKey: old?.username === baseURL ? old.password : "" };
 }
-export async function saveProfile(p: Profile, tasks: Settings["tasks"]) {
+export async function saveProfile(p: Profile, tasks: Settings["tasks"], translation?: TranslationPrefs) {
+  if (translation) verifyTranslation(translation);
   const baseURL = address(p.baseURL);
   if (!p.model.trim()) throw new Notice("请输入模型名。");
   const old = login(p.id);
@@ -101,7 +114,7 @@ export async function saveProfile(p: Profile, tasks: Settings["tasks"]) {
   const config = settings();
   const index = config.profiles.findIndex((row) => row.id === p.id);
   config.profiles[index < 0 ? config.profiles.length : index] = p;
-  writeSettings({ ...config, tasks });
+  writeSettings({ ...config, tasks, ...translation });
 }
 export function removeProfile(id: string) {
   const old = login(id);

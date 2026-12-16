@@ -1,3 +1,4 @@
+import { displayLabels, effortLabel } from "./translation";
 import { address, listeners, Notice, settings, writeSettings, type Settings } from "./config";
 import { davStyles } from "./davStyles";
 import type { Runtime } from "./runtime";
@@ -56,7 +57,8 @@ function mergeLocal(local: Settings, incoming: SyncSettings): Settings {
     const { input, output, cached, source, updatedAt } = price;
     return { ...p, price: { input, output, cached, source, updatedAt } };
   });
-  return { profiles, tasks: incoming.tasks };
+  return { profiles, tasks: incoming.tasks,
+    translationEffort: incoming.translationEffort, selectionThinking: incoming.selectionThinking };
 }
 
 function saveBackup(snapshot: string) {
@@ -109,7 +111,7 @@ function diverged(identity: string | undefined, username: string, review: Previe
 
 function showDiff(parent: HTMLElement, local: SyncSettings, other: SyncSettings | undefined, label: string) {
   const diff = other && diffSettings(local, other);
-  const names = { profiles: "模型配置", tasks: "任务分工", targetLanguage: "目标语言", prompts: "提示词", glossary: "术语表" };
+  const names = { profiles: "模型配置", tasks: "任务分工", translationEffort: "翻译推理", selectionThinking: "选文思考展示", targetLanguage: "目标语言", prompts: "提示词", glossary: "术语表" };
   el(parent, "strong", diff ? (diff.changes.map(c => names[c.field]).join("、") || "两端一致") : "远端尚无配置文件");
   const columns = el(parent, "div");
   columns.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:280px;overflow:auto";
@@ -146,6 +148,10 @@ function showDiff(parent: HTMLElement, local: SyncSettings, other: SyncSettings 
     const task = (data?: SyncSettings) => data ? title + " · " + (data.tasks[key] || "主配置") : "";
     pair(task(local), task(other));
   }
+  const effort = (data?: SyncSettings) => data ? "翻译推理 · " + effortLabel(data.translationEffort) : "";
+  const display = (data?: SyncSettings) => data ? "选文思考 · " + displayLabels[data.selectionThinking ?? "collapsed"] : "";
+  pair(effort(local), effort(other));
+  pair(display(local), display(other));
   const changed = other?.profiles.filter(p => diff?.needsCredentials.includes(p.id)) ?? [];
   if (changed.length) {
     el(parent, "div", "若采用" + label + "，以下模型为新增或地址已变。请核对地址，在本机重新配置 API Key。\n" +
@@ -226,7 +232,7 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
   el(help, "summary", "同步范围与连接说明");
   const destination = el(help, "div", "", "pl-text pl-meta");
   el(help, "div", "填写已有父目录，首次可创建 PaperLens 子目录。修改地址或用户名会清空密码。", "pl-meta");
-  el(help, "div", "同步模型名称、ID、地址、能力、上下文窗口、Effort 和任务分工。单价、对话、图片、缓存和统计留在本机，不改动文库或附件同步。", "pl-meta");
+  el(help, "div", "同步模型名称、ID、地址、能力、上下文窗口、Effort、任务分工、翻译推理与选文展示偏好。单价、对话、图片、缓存和统计留在本机，不改动文库或附件同步。", "pl-meta");
   el(help, "div", "测试和预览只读。拉取前自动备份。上传前会创建并删除临时文件以验证条件写入，验证失败则只读，中断可能留下临时文件。", "pl-meta");
   let active: AbortController | undefined;
   let probeFailed = false;

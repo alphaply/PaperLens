@@ -360,6 +360,10 @@ const styles = `
  border:1px solid var(--line);background:var(--paper);border-radius:17px;overflow:hidden;box-shadow:0 12px 45px #15254134}
 .pl-root.pl-reading.pl-answer {display:flex;flex-direction:column;max-height:84vh;width:min(500px,94vw)}
 .pl-root.pl-reading.pl-answer .pl-result {flex:1 1 auto;min-height:0;overflow:auto;padding:12px 17px;overscroll-behavior:contain;overflow-wrap:anywhere;line-height:1.65;overflow-anchor:none}
+.pl-root.pl-reading.pl-answer .pl-thinking {padding:10px 16px;min-height:0;overflow:auto;color:var(--quiet);font-size:12px}
+.pl-root.pl-reading .pl-thinking-head {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pl-root.pl-reading .pl-thinking-head button {color:var(--blue)!important;background:var(--wash)!important;padding:5px 9px!important}
+.pl-root.pl-reading .pl-thinking-text {max-height:min(18vh,7.5em);overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;padding-inline-start:9px;border-inline-start:2px solid var(--line);margin-top:7px;user-select:none}
 .pl-root.pl-reading.pl-answer .pl-waiting {color:var(--quiet);font-size:13px;padding-block:6px}
 .pl-root.pl-reading.pl-answer .pl-foot {padding:8px 14px;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pl-root.pl-reading .pl-foot .pl-meta {flex:1 1 120px}

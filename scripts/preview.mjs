@@ -16,10 +16,12 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
             name: "阅读助手 · Long model display name",
             baseURL: "https://model.invalid",
             model: "example",
+            effort: "high",
             contextWindow: 32768,
           },
         ],
         tasks: {},
+        selectionThinking: "expanded",
       }),
     ],
   ]);
@@ -206,7 +208,16 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
             "表现上的差异不能证明因果关系。未来的研究应采用客观测量方法，并考虑工作安排、压力水平和运动情况。",
           ].join("\n\n")
         : "睡眠时长与工作记忆的关系研究";
-      await wait(long ? 1300 : 300);
+      if (options?.onThinking && !["deepseek", "none"].includes(options.translationEffort)) {
+        const samples = long
+          ? ["模拟状态 · 已收到选文。", "\n模拟状态 · 正在处理术语。", "\n模拟状态 · 即将返回正文。"]
+          : ["模拟状态"];
+        for (const sample of samples) {
+          if (signal.aborted) throw Error();
+          options.onThinking(sample);
+          await wait(long ? 1150 : 320);
+        }
+      } else await wait(long ? 500 : 200);
       for (const part of translation.match(/[\s\S]{1,4}/g)) {
         if (signal.aborted) throw Error();
         options?.onText?.(part);
@@ -294,12 +305,13 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
   const settings = document.getElementById("settings");
   const normalConfirm = window.confirm;
   function show(page) {
-    settings.hidden = page !== "prefs" && page !== "detail";
+    document.querySelector('.pl-answer [aria-label="关闭结果"]')?.click();
+    settings.hidden = !["prefs", "tasks", "detail"].includes(page);
     host.hidden = !settings.hidden;
     if (!settings.hidden) {
       settings.replaceChildren();
       if (page === "detail") detail(settings, items[0], runtime);
-      else preferences(settings, runtime);
+      else preferences(settings, runtime, undefined, "", page === "tasks" ? "tasks" : "models");
       return;
     }
     reader.itemID = page === "empty" ? 1 : 2;
@@ -378,13 +390,14 @@ const built = await build({
   format: "iife",
   target: "es2022",
 });
-const path = join(tmpdir(), "paperlens-0.4.1-preview.html");
+const path = join(tmpdir(), "paperlens-0.4.2-preview.html");
 writeFileSync(
   path,
   `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'">
-<title>纸镜 0.4.1 · 离线预览</title>
+<title>纸镜 0.4.2 · 离线预览</title>
 <style>:root:has(.pl-mini) :is(button,progress){height:26px!important;max-height:26px!important}nav button{height:auto!important;max-height:none!important}:root{color-scheme:light dark}body{font:14px system-ui;background:light-dark(#eef1f7,#18191b);margin:12px}nav,#tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px}nav button{padding:5px 10px}[hidden]{display:none!important}#preview{display:flex;height:calc(100vh - 180px);min-height:320px;border:1px solid #80808044;background:Canvas;overflow:hidden}#paper{flex:1;min-width:0;overflow:auto;background:light-dark(#dde1e6,#23252b);box-sizing:border-box}
+#preview[hidden],body:has(#preview[hidden]) #tools{display:none!important}
 #paper .toolbar{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;box-sizing:border-box;padding:0 4px 0 8px;height:41px;border-bottom:1px solid #8884;background:light-dark(#f7f8fa,#282a2e);font:14px system-ui;color:light-dark(#474b51,#d9dce2);z-index:2}
 #paper .toolbar :is(.start,.center,.end,.custom-sections){display:flex;align-items:center;gap:9px;white-space:nowrap}
 #paper .toolbar .custom-sections{gap:3px;padding:0 3px}
@@ -398,8 +411,8 @@ writeFileSync(
 <nav>模拟数据 · 离线预览 <button data-page="empty">对话</button><button data-page="example">回答示例</button>
 <button data-page="outline">AI 大纲</button><button data-page="notes">AI 批注</button>
 <button id="narrow" aria-pressed="false">紧凑工具栏</button><button id="toast">后台提醒 · 限高 26px</button><button id="batch">批量任务</button>
-<button data-page="detail">空摘要详情</button><button id="empty-abstract">翻译原摘要</button><button data-work="summary">AI 中文摘要</button><button data-work="tags">AI 推荐标签</button><button data-work="compare">AI 文献对比</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
-<div id="tools"><span id="jump">模拟 PDF · 第 2 / 4 页</span><span id="selection"></span><button id="stream">长选文流式翻译</button></div><div id="preview"><main id="paper">
+<button data-page="detail">空摘要详情</button><button id="empty-abstract">翻译原摘要</button><button data-work="summary">AI 中文摘要</button><button data-work="tags">AI 推荐标签</button><button data-work="compare">AI 文献对比</button><button data-page="tasks">任务分配</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
+<div id="tools"><span id="jump">模拟 PDF · 第 2 / 4 页</span><span id="selection"></span><button id="stream">长选文流式翻译</button><small>模拟思考片段在正文到达时隐藏</small></div><div id="preview"><main id="paper">
 <div class="toolbar" data-tabstop="1">
 <div class="start" aria-hidden="true"><span>◧　−　＋　↔</span><span>2 / 4</span></div>
 <div class="center" aria-hidden="true"><span>▰　U̲　T　✎</span><i></i><span>⌄</span></div>
