@@ -141,6 +141,10 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
     "Mean scores were 71.2 and 78.6 in the two groups.",
     "Self-reported sleep may introduce measurement error.",
   ];
+  const excerpt =
+    "We followed 240 participants for eight weeks. Participants logged daily sleep duration and completed a weekly cognitive task. " +
+    "Mean scores were 71.2 and 78.6 in the two groups. Self-reported sleep may introduce measurement error. " +
+    "The difference in performance does not establish causality. Future studies should use objective measurements and account for work schedules, stress and exercise.";
   const runtime = new Runtime();
   runtime.ask = async (_, messages, signal, options) => {
     if (messages[0].content.includes("中文文献阅读助手")) {
@@ -193,9 +197,22 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
         usage,
       };
     }
-    if (!options?.stream && options?.stream === false) {
-      await wait(1800);
-      return { text: "睡眠时长与工作记忆的关系研究", usage };
+    if (messages[1]?.content === excerpt || messages[0].content.startsWith("将下面的学术文本翻译")) {
+      const long = messages[1].content === excerpt;
+      const translation = long
+        ? [
+            "我们对 240 名参与者进行了为期八周的随访。参与者每天记录睡眠时长，并每周完成一项认知任务。",
+            "两组的平均得分分别为 **71.2 分**和 **78.6 分**。参与者自行报告的睡眠时间可能引入测量误差。",
+            "表现上的差异不能证明因果关系。未来的研究应采用客观测量方法，并考虑工作安排、压力水平和运动情况。",
+          ].join("\n\n")
+        : "睡眠时长与工作记忆的关系研究";
+      await wait(long ? 1300 : 300);
+      for (const part of translation.match(/[\s\S]{1,4}/g)) {
+        if (signal.aborted) throw Error();
+        options?.onText?.(part);
+        await wait(long ? 155 : 360);
+      }
+      return { text: translation, usage };
     }
     for (const piece of result.match(/.{1,8}|\n/g)) {
       if (signal.aborted) throw Error();
@@ -250,15 +267,29 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
       document.getElementById("jump").textContent = "模拟定位至 PDF 第 " + (pageIndex + 1) + " 页";
     },
   };
-  const toolbar = document.getElementById("tools");
+  const toolbar = document.getElementById("selection");
   const event = {
     doc: document,
     reader,
-    params: { annotation: { text: "Sleep duration and working memory", position: { pageIndex: 1 } } },
+    params: { annotation: { text: excerpt, position: { pageIndex: 1 } } },
     append: (n) => toolbar.append(n),
   };
-  readers.toolbar(event);
-  readers.selection(event);
+  const slot = document.querySelector(".toolbar .end .custom-sections");
+  readers.toolbar({
+    ...event,
+    append(n) {
+      const wrap = document.createElement("div");
+      wrap.className = "section";
+      wrap.append(n);
+      slot.prepend(wrap);
+    },
+  });
+  const narrow = document.getElementById("narrow");
+  narrow.onclick = () => {
+    const active = document.getElementById("paper").classList.toggle("narrow");
+    narrow.setAttribute("aria-pressed", String(active));
+    narrow.textContent = active ? "恢复工具栏" : "紧凑工具栏";
+  };
   const host = document.getElementById("preview");
   const settings = document.getElementById("settings");
   const normalConfirm = window.confirm;
@@ -272,6 +303,8 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
       return;
     }
     reader.itemID = page === "empty" ? 1 : 2;
+    toolbar.replaceChildren();
+    readers.selection(event);
     const state = readers.sessions.get(items[reader.itemID - 1]);
     if (page === "example" && !state.turns.length)
       state.turns.push({
@@ -308,6 +341,10 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
     }
   }
   for (const b of document.querySelectorAll("[data-page]")) b.onclick = () => show(b.dataset.page);
+  document.getElementById("stream").onclick = () => {
+    if (host.hidden) show("example");
+    toolbar.querySelector("button").click();
+  };
   document.getElementById("batch").onclick = () => batch(runtime, document, items.slice(0, 16), "title");
   document.getElementById("toast").onclick = () => {
     batch(runtime, document, items.slice(0, 16), "title");
@@ -341,18 +378,34 @@ const built = await build({
   format: "iife",
   target: "es2022",
 });
-const path = join(tmpdir(), "paperlens-0.4.0-preview.html");
+const path = join(tmpdir(), "paperlens-0.4.1-preview.html");
 writeFileSync(
   path,
   `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'">
-<title>纸镜 0.4.0 · 离线预览</title>
-<style>:root:has(.pl-mini) :is(button,progress){height:26px!important;max-height:26px!important}nav button{height:auto!important;max-height:none!important}:root{color-scheme:light dark}body{font:14px system-ui;background:light-dark(#eef1f7,#18191b);margin:12px}nav,#tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px}nav button{padding:5px 10px}[hidden]{display:none!important}#preview{display:flex;height:calc(100vh - 180px);min-height:320px;border:1px solid #80808044;background:Canvas;overflow:hidden}#paper{flex:1;overflow:auto;background:light-dark(#dde1e6,#23252b);padding:18px;box-sizing:border-box}#paper article{max-width:640px;margin:auto;padding:clamp(18px,4vw,64px);background:Canvas;font:17px/1.65 Georgia,serif}#paper small{font:12px system-ui;color:light-dark(#2863d6,#94baff)}#paper h1{font-size:1.85em;line-height:1.24}#paper h2{font-size:1.2em}#paper figure{display:grid;gap:12px;margin:25px 0}#paper figure b{color:white;background:#2863d6;padding:5px 12px}#settings{max-width:680px;margin:auto}#settings>.pl-root{background:Canvas;padding:15px;border-radius:15px}</style>
+<title>纸镜 0.4.1 · 离线预览</title>
+<style>:root:has(.pl-mini) :is(button,progress){height:26px!important;max-height:26px!important}nav button{height:auto!important;max-height:none!important}:root{color-scheme:light dark}body{font:14px system-ui;background:light-dark(#eef1f7,#18191b);margin:12px}nav,#tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px}nav button{padding:5px 10px}[hidden]{display:none!important}#preview{display:flex;height:calc(100vh - 180px);min-height:320px;border:1px solid #80808044;background:Canvas;overflow:hidden}#paper{flex:1;min-width:0;overflow:auto;background:light-dark(#dde1e6,#23252b);box-sizing:border-box}
+#paper .toolbar{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;box-sizing:border-box;padding:0 4px 0 8px;height:41px;border-bottom:1px solid #8884;background:light-dark(#f7f8fa,#282a2e);font:14px system-ui;color:light-dark(#474b51,#d9dce2);z-index:2}
+#paper .toolbar :is(.start,.center,.end,.custom-sections){display:flex;align-items:center;gap:9px;white-space:nowrap}
+#paper .toolbar .custom-sections{gap:3px;padding:0 3px}
+#paper .toolbar .section{display:flex;align-items:center}
+#paper .toolbar .start{font-variant-numeric:tabular-nums}
+#paper .toolbar .center{gap:14px;font-size:16px}
+#paper .toolbar .center i{width:15px;height:15px;border-radius:50%;background:#f6ca48;box-shadow:inset 0 0 0 1px #9995}
+#paper .toolbar .plugin{font:bold 10px system-ui;color:#d3444e;padding:4px}
+#paper.narrow .toolbar{max-width:350px}
+#paper article{max-width:640px;margin:18px auto;padding:clamp(18px,4vw,64px);background:Canvas;font:17px/1.65 Georgia,serif}#paper small{font:12px system-ui;color:light-dark(#2863d6,#94baff)}#paper h1{font-size:1.85em;line-height:1.24}#paper h2{font-size:1.2em}#paper figure{display:grid;gap:12px;margin:25px 0}#paper figure b{color:white;background:#2863d6;padding:5px 12px}#settings{max-width:680px;margin:auto}#settings>.pl-root{background:Canvas;padding:15px;border-radius:15px}</style>
 <nav>模拟数据 · 离线预览 <button data-page="empty">对话</button><button data-page="example">回答示例</button>
 <button data-page="outline">AI 大纲</button><button data-page="notes">AI 批注</button>
-<button id="toast">后台提醒 · 限高 26px</button><button id="batch">批量任务</button>
+<button id="narrow" aria-pressed="false">紧凑工具栏</button><button id="toast">后台提醒 · 限高 26px</button><button id="batch">批量任务</button>
 <button data-page="detail">空摘要详情</button><button id="empty-abstract">翻译原摘要</button><button data-work="summary">AI 中文摘要</button><button data-work="tags">AI 推荐标签</button><button data-work="compare">AI 文献对比</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
-<div id="tools"><span id="jump">模拟 PDF · 第 2 / 4 页</span></div><div id="preview"><main id="paper"><article>
+<div id="tools"><span id="jump">模拟 PDF · 第 2 / 4 页</span><span id="selection"></span><button id="stream">长选文流式翻译</button></div><div id="preview"><main id="paper">
+<div class="toolbar" data-tabstop="1">
+<div class="start" aria-hidden="true"><span>◧　−　＋　↔</span><span>2 / 4</span></div>
+<div class="center" aria-hidden="true"><span>▰　U̲　T　✎</span><i></i><span>⌄</span></div>
+<div class="end"><div class="custom-sections"><div class="section plugin">PDF</div></div>
+<span id="appearance">Aa</span><svg width="20" height="20" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 12l5 5" stroke="currentColor" stroke-width="1.6"/></svg></div>
+</div><article>
 <small>RESEARCH ARTICLE　 /　 02</small><h1>Sleep duration and working memory</h1>
 <p>We followed 240 participants for eight weeks. Participants logged daily sleep duration and completed a weekly cognitive task.</p>
 <h2>Differences in working memory</h2><p>Mean scores were 71.2 and 78.6 in the two groups.</p>

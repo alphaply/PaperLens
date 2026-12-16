@@ -43,17 +43,25 @@ export async function chat(p: Profile, messages: Message[], options: Options = {
   const key = p.apiKey;
   const rates = p.price && { ...p.price };
   let text = "", total: Usage | undefined;
-  let round = 0;
+  let round = 0, received = false;
   while (true) {
     check(signal);
     let result;
     try {
       result = await request(url, key, JSON.stringify(payload), signal,
-        (response, current) => completion(response, current, stream, onText));
+        (response, current) => completion(response, current, payload.stream === true, delta => {
+          received = true;
+          onText?.(delta);
+        }));
     } catch (error) {
       // Only a rejected request can drop an explicitly identified optional
       // parameter. Never replay a started completion or strip reasoning_effort.
-      if (!(error instanceof AIError) || !error.unsupported || !payload[error.unsupported]) throw error;
+      if (received || !(error instanceof AIError) || !error.unsupported || !payload[error.unsupported]) throw error;
+      if (error.unsupported === "stream") {
+        payload.stream = false;
+        delete payload.stream_options;
+        continue;
+      }
       if (error.unsupported === "tools") allowed.clear();
       delete payload[error.unsupported];
       continue;

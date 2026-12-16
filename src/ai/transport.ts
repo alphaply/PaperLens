@@ -3,7 +3,7 @@ import { object } from "./types";
 
 // Only locally authored diagnostics can escape the transport boundary.
 export class AIError extends Error {
-  constructor(message = "", readonly unsupported?: "tools" | "stream_options") {
+  constructor(message = "", readonly unsupported?: "tools" | "stream_options" | "stream") {
     super(message);
     this.name = "AIError";
   }
@@ -85,6 +85,10 @@ async function httpError(response: Response, signal: AbortSignal) {
       const hint = typeof param === "string" ? param : typeof detail === "string" ? detail : "";
       if (/reasoning_effort/i.test(hint)) message = "请检查 reasoning_effort 档位或关闭推理参数后重试。";
       else if (/stream_options|include_usage/i.test(hint)) return new AIError("服务不支持 stream_options。", "stream_options");
+      else if ((param === "stream" && !detail) ||
+        (typeof detail === "string" && (!param || param === "stream") &&
+          /(?:\bstream(?:ing)?\b.{0,25}(?:not supported|unsupported|must be false|is disabled)|(?:does not support|unsupported|not support)\s+(?:the\s+)?['"\x60]?stream(?:ing)?\b|only supports? non-streaming|不支持流式)/i.test(detail)))
+        return new AIError("服务不支持流式输出。", "stream");
       else if (/image_url|vision/i.test(hint)) message = "请切换至支持图片输入的模型。";
       else if (/\btools\b/i.test(hint)) return new AIError("请检查工具参数或关闭工具调用后重试。", "tools");
     }

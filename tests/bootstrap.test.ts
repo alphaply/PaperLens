@@ -354,3 +354,34 @@ for (const stage of stages) {
     h.clean();
   });
 }
+
+test("enable, disable and re-enable backfill PDF tabs and standalone windows without a render event", async () => {
+  const h = host();
+  const samples = ["tab-content", "zotero-reader"].map((name) => {
+    const outer = name === "tab-content" ? h.document : newDocument();
+    const container = outer.createElement("div");
+    container.id = name;
+    const frame = outer.createElement("browser");
+    outer.body.append(container);
+    container.append(frame);
+    const doc = newDocument();
+    const slot = doc.createElement("div");
+    slot.className = "custom-sections";
+    const end = doc.createElement("div");
+    end.className = "end";
+    end.append(slot);
+    const bar = doc.createElement("div");
+    bar.className = "toolbar";
+    bar.append(end);
+    doc.body.append(bar);
+    return { slot, reader: { itemID: 1, _type: "pdf", _iframe: frame, _iframeWindow: doc.defaultView } };
+  });
+  h.scope.Zotero.Reader._readers = samples.map((s) => s.reader);
+  for (let i = 0; i < 2; i++) {
+    await h.enable();
+    for (const { slot } of samples) assert.equal(slot.querySelectorAll(".pl-reader-action").length, 3);
+    await h.disable();
+    h.clean();
+    for (const { slot } of samples) assert.equal(slot.childElementCount, 0);
+  }
+});

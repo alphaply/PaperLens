@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
+import { answer as jsonAnswer, delta, mock } from "./ai/fixtures";
 import { Readers } from "../src/reader";
 import { markdown } from "../src/markdown";
 import { Runtime } from "../src/runtime";
@@ -826,7 +827,8 @@ test("unmount cancels pending PDF read, leaving the draft and no charged model c
 test("native popup may disappear mid-stream, independent result can copy, transfer, stop, and unload safely", async () => {
   const { reader, readers, document, popup, event, click, copies, state, runtime } = setup();
   readers.toolbar(event);
-  assert.match(popup.textContent!, /纸镜对话/);
+  assert.ok(popup.querySelector('.pl-reader-tools button[aria-label="纸镜对话"] svg'));
+  assert.equal(popup.querySelectorAll(".pl-reader-tools button").length, 3);
   readers.selection(event);
   let finish!: (v: any) => void;
   let active!: AbortSignal;
@@ -866,4 +868,394 @@ test("native popup may disappear mid-stream, independent result can copy, transf
   assert.equal(document.querySelectorAll(".pl-floating,.pl-tools").length, 0);
   assert.equal(readers.docks.has(reader._iframe!), false);
   assert.equal(listeners.size, 0);
+});
+
+test("native PDF toolbar mounts synchronously, repairs only its section and shares tab and dock state", async () => {
+  const { readers, runtime, reader, host, document, click, state } = setup();
+  const { document: pdf, window: child } = parseHTML(
+    '<html><body><div id="reader-ui"><div class="toolbar" data-tabstop="1"><div class="start"></div><div class="center"><button id="picker"></button></div><div class="end"><div class="custom-sections"><div class="section other"></div></div><button id="appearance">Aa</button><button class="find"></button></div></div></div></body></html>',
+  );
+  reader._iframeWindow = child as unknown as Window;
+  reader._type = "pdf";
+  let asks = 0;
+  runtime.ask = async () => {
+    asks++;
+    return { text: "unused", usage };
+  };
+  const release = readers.launcher(host, reader);
+  const slot = pdf.querySelector(".toolbar .end .custom-sections")!;
+  const other = slot.querySelector(".other")!;
+  let active = true,
+    calls = 0;
+  const event = {
+    doc: pdf,
+    reader,
+    params: {},
+    append(n: HTMLElement) {
+      assert.equal(active, true);
+      calls++;
+      const wrapper = pdf.createElement("div");
+      wrapper.className = "section";
+      wrapper.append(n);
+      slot.append(wrapper);
+    },
+  };
+  readers.toolbar(event);
+  active = false;
+  assert.equal(calls, 1);
+  const tools = slot.querySelector<HTMLElement>(".section.pl-reader-section>.pl-reader-tools")!;
+  const buttons = Array.from(tools.querySelectorAll("button"));
+  const [chat, outline, notes] = buttons;
+  assert.deepEqual(
+    buttons.map((b) => b.getAttribute("aria-label")),
+    ["纸镜对话", "AI 大纲", "AI 批注"],
+  );
+  assert.ok(
+    buttons.every(
+      (b) => b.textContent === "" && b.getAttribute("tabindex") === "-1" && b.title.startsWith("打开"),
+    ),
+  );
+  assert.equal(new Set(buttons.map((b) => b.querySelector("svg path")!.getAttribute("d"))).size, 3);
+  assert.equal(tools.ownerDocument, pdf);
+  assert.equal(slot.nextElementSibling?.id, "appearance");
+  assert.equal(document.querySelector(".pl-dock"), null);
+  const pressed = () => tools.querySelector("button[aria-pressed=true]")?.getAttribute("data-mode");
+  chat.click();
+  assert.equal(pressed(), "chat");
+  assert.equal(chat.title, "收起纸镜对话");
+  const dock = document.querySelector<HTMLElement>(".pl-dock")!;
+  const area = dock.querySelector("textarea")!;
+  area.value = "keep me";
+  area.dispatchEvent(new document.defaultView!.Event("input"));
+  outline.click();
+  assert.equal(pressed(), "outline");
+  assert.equal(dock.querySelector(".pl-outline")!.hasAttribute("hidden"), false);
+  assert.equal(notes.title, "切换到AI 批注");
+  notes.click();
+  assert.equal(pressed(), "notes");
+  assert.ok(!dock.querySelector(".pl-notes")!.hasAttribute("hidden"));
+  notes.click();
+  assert.equal(pressed(), undefined);
+  assert.equal(dock.hidden, true);
+  notes.click();
+  assert.equal(dock.hidden, false);
+  click("对话", dock.querySelector(".pl-tablist")!);
+  assert.equal(pressed(), "chat");
+  click("关闭纸镜", dock);
+  assert.equal(pressed(), undefined);
+  click("AI 大纲", host);
+  assert.equal(pressed(), "outline");
+  // React replaces children before synchronous dispatch. A second notification
+  // for the same slot, the manager proxy and an independent DOM repair can race.
+  slot.replaceChildren(other);
+  active = true;
+  readers.toolbar(event);
+  active = false;
+  readers.toolbar(event);
+  Zotero.Reader = { _readers: [new Proxy(reader, {})] };
+  readers.attachExisting();
+  assert.equal(calls, 2);
+  assert.equal(slot.querySelectorAll(".pl-reader-tools").length, 1);
+  assert.equal(pressed(), "outline");
+  slot.replaceChildren(other);
+  await tick();
+  assert.equal(slot.querySelector(".pl-reader-tools"), tools);
+  assert.equal(calls, 2);
+  assert.equal(slot.querySelector(".other"), other);
+  assert.equal(pdf.querySelectorAll(".toolbar #picker,.toolbar #appearance,.toolbar .find").length, 3);
+  assert.equal(document.querySelectorAll(".pl-chat").length, 1);
+  assert.equal(state.draft, "keep me");
+  assert.equal(asks, 0);
+  let width = 740;
+  const bar = pdf.querySelector(".toolbar")!;
+  Object.defineProperty(bar, "clientWidth", { get: () => width });
+  const footprint = () => (tools.dataset.size === "solo" ? 28 : tools.dataset.size === "compact" ? 68 : 86);
+  tools.getBoundingClientRect = () => ({ width: footprint() }) as DOMRect;
+  for (const [name, size] of [
+    ["start", 250],
+    ["center", 180],
+    ["end", 110],
+  ] as const) {
+    const part = bar.querySelector<HTMLElement>("." + name)!;
+    Object.defineProperty(part, "scrollWidth", { get: () => size + (name === "end" ? footprint() : 0) });
+  }
+  for (const [n, expected, count] of [
+    [640, "compact", 3],
+    [550, "solo", 1],
+    [760, "full", 3],
+  ] as const) {
+    width = n;
+    child.dispatchEvent(new child.Event("resize"));
+    assert.equal(tools.dataset.size, expected);
+    assert.equal(tools.querySelectorAll("button:not([hidden]):not(.hidden)").length, count);
+    assert.equal(chat.hidden, false);
+    assert.equal(tools.hasAttribute("data-overflow"), n === 550);
+  }
+  chat.click();
+  assert.equal(area.value, "keep me");
+  child.dispatchEvent(new child.Event("unload"));
+  assert.equal(slot.childElementCount, 1);
+  assert.equal(document.querySelector(".pl-chat"), null);
+  chat.click();
+  assert.equal(document.querySelector(".pl-chat"), null);
+  release();
+  readers.dispose();
+  await runtime.stop();
+});
+
+test("already initialized and opening readers get independent buttons, late initialization respects disposal", async () => {
+  const { readers, reader, document, runtime } = setup();
+  const make = () => {
+    const { window, document: doc } = parseHTML(
+      '<html><body><div id="reader-ui"><div class="toolbar"><div class="end"><div class="custom-sections"></div></div></div></div></body></html>',
+    );
+    const parent = document.createElement("div");
+    const frame = document.createElement("browser");
+    document.body.append(parent);
+    parent.append(frame);
+    const r: ReaderHost = {
+      ...reader,
+      _type: "pdf",
+      _iframe: frame,
+      _iframeWindow: window as unknown as Window,
+    };
+    return { r, parent, doc };
+  };
+  const a = make(),
+    b = make(),
+    c = make(),
+    d = make(),
+    e = make();
+  const init = (target: ReturnType<typeof make>) => {
+    const win = target.r._iframeWindow;
+    let resolve!: () => void;
+    target.r._initPromise = new Promise<void>((r) => (resolve = r));
+    Object.assign(target.r, { _iframeWindow: null });
+    return () => {
+      target.r._iframeWindow = win;
+      resolve();
+    };
+  };
+  const ready = init(b),
+    late = init(c);
+  d.r._isTabClosed = true;
+  e.r._type = "epub";
+  Zotero.Reader = {
+    _readers: [
+      {
+        get _type() {
+          throw Error("closed");
+        },
+      },
+      a.r,
+      b.r,
+      c.r,
+      d.r,
+      e.r,
+    ],
+  };
+  readers.attachExisting();
+  assert.equal(a.doc.querySelectorAll(".pl-reader-action").length, 3);
+  assert.equal(b.doc.querySelectorAll(".pl-reader-action").length, 0);
+  ready();
+  await tick();
+  assert.equal(b.doc.querySelectorAll(".pl-reader-action").length, 3);
+  for (const x of [c, d, e]) assert.equal(x.doc.querySelectorAll(".pl-reader-tools").length, 0);
+  a.doc.querySelector<HTMLButtonElement>('[data-mode="notes"]')!.click();
+  assert.ok(a.parent.querySelector(".pl-dock"));
+  assert.equal(b.parent.querySelector(".pl-dock"), null);
+  assert.equal(b.doc.querySelector("button[aria-pressed=true]"), null);
+  b.doc.querySelector<HTMLButtonElement>('[data-mode="outline"]')!.click();
+  assert.equal(a.doc.querySelector("button[aria-pressed=true]")?.getAttribute("data-mode"), "notes");
+  assert.equal(b.doc.querySelector("button[aria-pressed=true]")?.getAttribute("data-mode"), "outline");
+  a.r._iframe!.remove();
+  await tick();
+  assert.equal(a.doc.querySelector(".pl-reader-tools"), null);
+  assert.equal(b.doc.querySelectorAll(".pl-reader-tools").length, 1);
+  readers.unload(document);
+  readers.dispose();
+  late();
+  await tick();
+  for (const x of [a, b, c]) assert.equal(x.doc.querySelector(".pl-reader-tools"), null);
+  await runtime.stop();
+});
+
+test("actual selection transport displays split SSE immediately, follows the tail unless scrolled up, then renders Markdown once", async (t) => {
+  const { readers, runtime, event, click, document, copies } = setup();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  Zotero.Utilities.randomString = () => "test";
+  let rounds = 0;
+  runtime.ledger.add = () => {
+    rounds++;
+  };
+  const sent = mock(
+    t,
+    new Response(body, { headers: { "content-type": "application/json" } }),
+    jsonAnswer(undefined, "完整 JSON"),
+  );
+  const emit = (s: string) => {
+    for (const byte of new TextEncoder().encode(s)) controller.enqueue(Uint8Array.of(byte));
+  };
+  readers.selection(event);
+  click("翻译");
+  assert.match(document.querySelector(".pl-waiting")!.textContent!, /等待模型返回译文 · 0 秒/);
+  assert.equal(sent[0].body.stream, true);
+  const result = document.querySelector<HTMLElement>(".pl-result")!;
+  let height = 320;
+  Object.defineProperty(result, "scrollHeight", { get: () => height });
+  Object.defineProperty(result, "clientHeight", { value: 100 });
+  emit(delta({ reasoning_content: "内部推理" }));
+  await tick();
+  assert.doesNotMatch(document.body.textContent!, /内部推理/);
+  emit(delta({ content: "**第一" }));
+  await tick();
+  assert.equal(result.textContent, "**第一");
+  assert.equal(result.scrollTop, 320);
+  assert.equal(rounds, 0);
+  assert.match(document.querySelector(".pl-foot")!.textContent!, /生成中.*4 字符/);
+  const original = result.firstChild;
+  result.scrollTop = 14;
+  height = 380;
+  emit(delta({ content: "段**\n" }) + delta({ content: "第二段" }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(result.firstChild, original);
+  assert.equal(result.childNodes.length, 1);
+  assert.equal(result.textContent, "**第一段**\n第二段");
+  assert.equal(result.scrollTop, 14);
+  emit(delta({ content: "。" }, "stop") + "data: [DONE]\r\n\r\n");
+  await tick();
+  assert.equal(rounds, 1);
+  assert.equal(result.querySelector("strong")?.textContent, "第一段");
+  assert.equal(result.scrollTop, 14);
+  click("复制结果");
+  assert.deepEqual(copies, ["**第一段**\n第二段。"]);
+  click("解释");
+  await tick();
+  assert.equal(document.querySelectorAll(".pl-answer").length, 1);
+  assert.equal(document.querySelector(".pl-result")!.textContent, "完整 JSON");
+  assert.equal(rounds, 2);
+  assert.equal(sent.length, 2);
+  readers.dispose();
+  await runtime.stop();
+});
+
+test("stop, truncated SSE, re-selection and changed attachments cannot publish or append late text", async (t) => {
+  const { readers, runtime, reader, event, click, document, copies, state } = setup();
+  Zotero.Utilities.randomString = () => "test";
+  const sent = mock(
+    t,
+    new Response(delta({ content: "中断片段" }), { headers: { "content-type": "text/event-stream" } }),
+  );
+  readers.selection(event);
+  click("翻译");
+  await tick();
+  const result = () => document.querySelector(".pl-result")?.textContent;
+  assert.equal(sent.length, 1);
+  assert.equal(result(), "中断片段");
+  assert.match(document.querySelector(".pl-foot")!.textContent!, /未完成.*追问选文/);
+  const pending: Array<{ push: (text: string) => void; finish: () => void; signal: AbortSignal }> = [];
+  runtime.ask = async (_, m, signal, options) =>
+    new Promise((r) => {
+      assert.equal(options!.stream, true);
+      pending.push({ push: options!.onText!, finish: () => r({ text: "迟到的完整回复", usage }), signal });
+    });
+  click("解释");
+  pending[0].push("甲");
+  pending[0].push("乙");
+  click("停止", document.querySelector(".pl-answer")!);
+  await tick();
+  pending[0].push("迟到的片段");
+  pending[0].finish();
+  await tick();
+  assert.equal(result(), "甲乙");
+  assert.match(document.querySelector(".pl-foot")!.textContent!, /已停止。 未完成/);
+  assert.ok(
+    Array.from(document.querySelectorAll(".pl-foot button"))
+      .find((b) => b.textContent === "预览批注")
+      ?.hasAttribute("hidden"),
+  );
+  click("复制结果");
+  assert.deepEqual(copies, ["甲乙"]);
+  click("追问选文");
+  assert.equal(state.turns.length, 0);
+  assert.equal(state.selection?.text, "private selection");
+  click("翻译");
+  pending[1].push("旧");
+  click("解释");
+  assert.equal(pending[1].signal.aborted, true);
+  pending[1].push("旧回调");
+  pending[1].finish();
+  pending[2].push("新");
+  await tick();
+  assert.equal(result(), "新");
+  reader.itemID = 77;
+  pending[2].push("切换后");
+  pending[2].finish();
+  await tick();
+  assert.equal(result(), undefined);
+  assert.equal(pending[2].signal.aborted, true);
+  reader.itemID = 1;
+  click("翻译");
+  readers.unload(document);
+  pending[3].push("关闭后");
+  pending[3].finish();
+  await tick();
+  assert.equal(pending[3].signal.aborted, true);
+  assert.equal(document.querySelector(".pl-answer"), null);
+  readers.dispose();
+  assert.equal(runtime.active.size, 0);
+  await runtime.stop();
+});
+
+test("a late React toolbar can replace the entire slot, including when the window document getter is inaccessible", async () => {
+  const { readers, reader, runtime } = setup();
+  const { window, document: doc } = parseHTML('<html><body><div id="reader-ui"></div></body></html>');
+  reader._iframeWindow = window as unknown as Window;
+  Zotero.Reader = { _readers: [reader] };
+  readers.attachExisting();
+  const root = doc.querySelector("#reader-ui")!;
+  const render = () => {
+    const bar = doc.createElement("div");
+    bar.className = "toolbar";
+    const end = doc.createElement("div");
+    end.className = "end";
+    const slot = doc.createElement("div");
+    slot.className = "custom-sections";
+    end.append(slot);
+    bar.append(end);
+    root.replaceChildren(bar);
+    return slot;
+  };
+  const old = render();
+  await tick();
+  assert.equal(old.querySelectorAll(".pl-reader-action").length, 3);
+  const slot = render();
+  await tick();
+  assert.equal(old.querySelectorAll(".pl-reader-action").length, 0);
+  assert.equal(slot.querySelectorAll(".pl-reader-action").length, 3);
+  slot.replaceChildren();
+  Object.defineProperty(reader, "_iframeWindow", {
+    get() {
+      throw Error("inaccessible");
+    },
+  });
+  readers.toolbar({
+    doc,
+    reader,
+    params: {},
+    append() {
+      throw Error("append blocked");
+    },
+  });
+  assert.equal(slot.querySelectorAll(".pl-reader-action").length, 3);
+  readers.dispose();
+  render();
+  await tick();
+  assert.equal(doc.querySelector(".pl-reader-tools"), null);
+  await runtime.stop();
 });

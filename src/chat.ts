@@ -27,6 +27,7 @@ export function mountChat(
   state: Session,
   expand?: () => boolean,
   close?: () => void,
+  onMode?: () => void,
 ) {
   const doc = host.ownerDocument;
   const parent = attachment.parentID ? Zotero.Items.get(attachment.parentID) : attachment;
@@ -163,7 +164,9 @@ export function mountChat(
   };
   const outline = studyView(panel, reader, attachment, state, runtime, "outline");
   const notes = studyView(panel, reader, attachment, state, runtime, "notes");
+  let currentMode: ReadingTab = "chat";
   function show(mode: ReadingTab) {
+    currentMode = mode;
     context.close();
     hideMenus();
     for (const tab of tabButtons) {
@@ -176,6 +179,7 @@ export function mountChat(
     notes.root.hidden = mode !== "notes";
     if (mode === "chat") resize();
     else (mode === "outline" ? outline : notes).refresh();
+    onMode?.();
   }
   tabs.onkeydown = (e) => {
     if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
@@ -590,6 +594,6 @@ export function mountChat(
       runtime.release(lifetime);
       panel.remove();
     },
-    { show, addNote: notes.add, resize },
+    { show, mode: () => currentMode, addNote: notes.add, resize },
   );
 }

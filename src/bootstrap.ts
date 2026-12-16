@@ -171,6 +171,7 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
       Zotero.Reader.registerEventListener(type, handler, pluginID);
       cleanup.push(() => Zotero.Reader.unregisterEventListener(type, handler));
     }
+    readers.attachExisting();
   } catch (e) {
     await shutdown();
     throw e;

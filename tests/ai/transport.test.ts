@@ -134,3 +134,25 @@ test("SSE 用户中途取消会释放 reader，不产生后续文本或用量", 
   assert.equal(rounds, 0);
   assert.ok(released);
 });
+
+test("only explicit stream rejection before output can fall back to JSON, without changing Effort", async t=>{
+  const refusal=()=>Response.json({error:{message:"This model does not support streaming"}},{status:422});
+  const sent=mock(t,refusal(),answer(),refusal(),refusal(),Response.json({error:{message:"invalid stream timeout"}},{status:400}),
+    new Response(delta({content:"partial"})+'data: {"error":{"param":"stream"}}\n\n',{headers:{"content-type":"text/event-stream"}}));
+  const pieces:string[]=[];
+  const options={stream:true,onText:(piece:string)=>pieces.push(piece)};
+  const result=await chat({...profile,effort:"high"},messages,options);
+  assert.equal(result.text,"完成");
+  assert.deepEqual(pieces,["完成"]);
+  assert.equal(sent[0].body.stream,true);
+  assert.equal(sent[1].body.stream,false);
+  assert.ok(!("stream_options" in sent[1].body));
+  assert.equal(sent[1].body.reasoning_effort,"high");
+  await assert.rejects(chat(profile,messages,options),/流式/);
+  assert.equal(sent.length,4);
+  await assert.rejects(chat(profile,messages,options),/400/);
+  assert.equal(sent.length,5);
+  await assert.rejects(chat(profile,messages,options),/错误/);
+  assert.deepEqual(pieces,["完成","partial"]);
+  assert.equal(sent.length,6);
+});

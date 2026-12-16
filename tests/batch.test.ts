@@ -294,3 +294,95 @@ test("background progress remains operable, reopens in another document and clea
   await runtime.stop();
   assert.ok(!other.querySelector(".pl-overlay"));
 });
+
+test("expanded batch streams independent previews, suppresses hidden work and never approves or writes fragments", async () => {
+  const runtime = new Runtime();
+  const { document } = parseHTML("<html><body></body></html>");
+  const all = [item(81), item(82), item(83)];
+  all[1].library.libraryType = "group";
+  const requests = new Map<
+    string,
+    { push: (s: string) => void; finish: (s: string) => void; fail: () => void }
+  >();
+  runtime.ask = async (_, m, signal, opts) =>
+    new Promise((resolve, reject) => {
+      assert.equal(opts!.stream, true);
+      requests.set(m[1].content, {
+        push: opts!.onText!,
+        finish: (text) => resolve({ text, usage }),
+        fail: () => reject(Error()),
+      });
+    });
+  const click = (name: string) =>
+    Array.from(document.querySelectorAll("button"))
+      .find((b) => b.textContent === name)!
+      .click();
+  batch(runtime, document, all, "title");
+  const count = document.querySelector<HTMLSelectElement>('[aria-label="并发请求"]')!;
+  count.options[2].selected = true;
+  count.onchange!(new document.defaultView!.Event("change"));
+  click("开始翻译");
+  const deadline = Date.now() + 2000;
+  while (requests.size < 3 && Date.now() < deadline) await wait(10);
+  assert.equal(requests.size, 3);
+  const [a, b, c] = all.map((it) => requests.get(it.getField("title"))!);
+  a.push("甲");
+  b.push("乙");
+  c.push("丙");
+  const partials = () => Array.from(document.querySelectorAll(".pl-partial"), (n) => n.textContent);
+  assert.deepEqual(partials(), ["甲", "乙", "丙"]);
+  const first = document.querySelector(".pl-partial");
+  b.push("2");
+  a.push("1");
+  await wait(100);
+  assert.equal(document.querySelector(".pl-partial"), first);
+  assert.deepEqual(partials(), ["甲1", "乙2", "丙"]);
+  assert.ok(all.every((it) => !columnTitle(it)));
+  click("转到后台");
+  c.push("3");
+  await wait(90);
+  assert.deepEqual(partials(), ["甲1", "乙2", "丙"]);
+  progress(runtime, document);
+  assert.deepEqual(partials(), ["甲1", "乙2", "丙3"]);
+  b.fail();
+  a.finish("完整甲");
+  await wait(30);
+  assert.equal(columnTitle(all[0]), "完整甲");
+  assert.match(document.querySelector(".pl-jobs")!.textContent!, /未完成 · 乙2/);
+  click("停止");
+  await wait(15);
+  c.push("迟到");
+  c.finish("迟到");
+  await wait(20);
+  assert.equal(columnTitle(all[1]), "");
+  assert.equal(columnTitle(all[2]), "");
+  assert.doesNotMatch(document.querySelector(".pl-jobs")!.textContent!, /迟到|待确认/);
+  assert.ok(
+    Array.from(document.querySelectorAll("button")).find((n) => n.textContent === "写入群组库条目")!.hidden,
+  );
+  await runtime.stop();
+});
+
+test("a rejected abstract stream remains incomplete until a clean retry completes", async () => {
+  const runtime = new Runtime();
+  const paper = item(85);
+  const task = new TranslationTask(runtime, [paper], "abstractNote");
+  runtime.ask = async (_, m, signal, options) => {
+    assert.equal(options?.stream, true);
+    options?.onText?.("半句");
+    await wait(15);
+    throw Error();
+  };
+  await task.execute("run");
+  assert.equal(task.entries[0].answer, undefined);
+  assert.equal(task.entries[0].partial, "半句");
+  assert.equal(paper.getField("extra"), "");
+  assert.equal(task.approvals.length, 0);
+  runtime.ask = async () => ({ text: "整包中文摘要", usage });
+  await task.execute("run");
+  assert.equal(task.entries[0].partial, undefined);
+  assert.equal(task.entries[0].stage, "已写入");
+  assert.match(paper.getField("extra"), /整包中文摘要/);
+  assert.doesNotMatch(paper.getField("extra"), /半句/);
+  await runtime.stop();
+});

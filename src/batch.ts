@@ -24,6 +24,7 @@ type Entry = {
   job: Snapshot;
   stage: "待翻译" | "翻译中" | "写入中" | "已写入" | "待确认" | "失败" | "已撤销";
   answer?: string;
+  partial?: string;
   change?: Change;
   error?: string;
   usage?: string;
@@ -44,6 +45,7 @@ export class TranslationTask {
   running?: AbortController;
   notice = "";
   refresh = () => {};
+  preview = (_entry: Entry) => {};
   detach = () => {};
   lifetime: AbortController;
   constructor(
@@ -97,7 +99,7 @@ export class TranslationTask {
         Zotero.Prefs.set(pref, this.concurrency, true);
         for (const entry of queue) {
           entry.stage = "待翻译";
-          entry.error = undefined;
+          entry.error = entry.partial = entry.answer = entry.usage = undefined;
         }
       }
       const profile = mode === "run" && selected ? hydrate(selected) : undefined;
@@ -133,19 +135,30 @@ export class TranslationTask {
                 throw new Notice("模型配置已变化，请重新开始。");
               entry.stage = "翻译中";
               this.refresh();
-              const result = await this.runtime.ask(
-                profile,
-                [
-                  { role: "system", content: instructions },
-                  { role: "user", content: job.text },
-                ],
+              const result = await cancellable(
+                this.runtime.ask(
+                  profile,
+                  [
+                    { role: "system", content: instructions },
+                    { role: "user", content: job.text },
+                  ],
+                  signal,
+                  {
+                    stream: true,
+                    onText: (delta) => {
+                      if (!delta || signal.aborted || this.running !== c || entry.stage !== "翻译中") return;
+                      entry.partial = (entry.partial ?? "") + delta;
+                      this.preview(entry);
+                    },
+                  },
+                ),
                 signal,
-                { stream: false },
               );
               if (signal.aborted) {
                 entry.stage = "待翻译";
                 break;
               }
+              entry.partial = undefined;
               entry.answer = result.text;
               entry.usage = describe(result.usage);
               if (job.group) {
@@ -237,6 +250,7 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   .pl-batch.pl-root progress {display:block;appearance:none;border:0;background:var(--pl-subtle);border-radius:4px;width:100%;height:6px;margin:9px 0;accent-color:#2863d6}
   .pl-batch.pl-root progress::-moz-progress-bar {background:#2863d6;border-radius:4px}
   .pl-batch .pl-jobs {max-height:34vh;overflow:auto;user-select:text}
+  .pl-batch .pl-partial {color:var(--accent-blue,#2863d6);overflow-wrap:anywhere;max-height:7em;overflow:auto}
   .pl-batch .pl-jobs>div {padding-block:7px;border-bottom:1px solid var(--pl-border)}
   .pl-root.pl-batch[hidden],:root:has(#tabs-deck > .deck-selected:not(#zotero-pane)) .pl-root.pl-batch.pl-mini {display:none!important}
   .pl-root.pl-batch.pl-mini {display:block;inset:auto 1em 1em auto;max-width:calc(100vw - 2em);background:transparent;pointer-events:none}
@@ -316,6 +330,34 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   const bar = el(box, "progress");
   const label = status(box);
   const list = el(box, "div", "", "pl-jobs");
+  // Rebuild the list only on stage transitions. Deltas update their own text
+  // node, sharing one timer for the whole expanded task, even at concurrency 8.
+  const live = new Map<Entry, HTMLElement>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const resetPreview = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    live.clear();
+  };
+  const paint = (entry: Entry, node: HTMLElement) => {
+    if (entry.partial && !box.hidden && node.isConnected) {
+      const follow = node.scrollHeight - node.clientHeight - node.scrollTop < 20;
+      const text = node.firstChild as Text | null;
+      if (text) text.appendData(entry.partial.slice(text.length));
+      else node.textContent = entry.partial;
+      if (follow) node.scrollTop = node.scrollHeight;
+    }
+  };
+  task.preview = (entry) => {
+    const node = live.get(entry);
+    if (!node || box.hidden) return;
+    if (!node.textContent) paint(entry, node);
+    else if (timer === undefined)
+      timer = setTimeout(() => {
+        timer = undefined;
+        for (const [item, line] of live) paint(item, line);
+      }, 70);
+  };
   const controls = row(box);
   const start = button(controls, "开始翻译", () => void task.execute("run"), "pl-primary");
   const approve = button(controls, "写入群组库条目", () => void task.execute("approve"));
@@ -360,8 +402,10 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
     outer.classList.toggle("pl-mini", yes);
     box.hidden = yes;
     toast.hidden = !yes;
-    if (yes) open.focus();
-    else {
+    if (yes) {
+      resetPreview();
+      open.focus();
+    } else {
       task.refresh();
       shrink.focus();
     }
@@ -376,7 +420,8 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
   task.detach = () => {
     windowTasks.delete(doc);
     doc.defaultView?.removeEventListener("unload", unload);
-    task.refresh = task.detach = () => {};
+    resetPreview();
+    task.preview = task.refresh = task.detach = () => {};
     outer.remove();
   };
   task.refresh = () => {
@@ -419,11 +464,13 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
     close.hidden = busy;
     shrink.hidden = !total;
     if (box.hidden) return;
+    resetPreview();
     const offset = list.scrollTop;
     list.replaceChildren();
-    const rows = task.entries.filter((e) => e.stage !== "待翻译");
-    for (const entry of rows
-      .filter((e) => e.error || e.stage === "待确认")
+    const working = task.entries.filter((e) => e.stage === "翻译中");
+    const rows = task.entries.filter((e) => e.stage !== "翻译中" && (e.stage !== "待翻译" || !!e.partial));
+    for (const entry of working
+      .concat(rows.filter((e) => e.error || e.stage === "待确认"))
       .concat(rows.filter((e) => !e.error && e.stage !== "待确认").slice(-12))) {
       const line = el(
         list,
@@ -431,6 +478,11 @@ function showTask(task: TranslationTask, doc: Document, replace?: () => void) {
         entry.stage + " · " + entry.job.text.slice(0, 72),
         entry.error ? "pl-error" : "",
       );
+      if (entry.stage === "翻译中") {
+        const partial = el(line, "div", entry.partial ?? "", "pl-text pl-partial");
+        live.set(entry, partial);
+        partial.scrollTop = partial.scrollHeight;
+      } else if (entry.partial) el(line, "div", "未完成 · " + entry.partial, "pl-text pl-partial");
       if (entry.answer) el(line, "div", entry.answer, "pl-text");
       if (entry.error || entry.usage) el(line, "div", entry.error || entry.usage, "pl-meta");
     }

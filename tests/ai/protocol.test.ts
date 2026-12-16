@@ -123,3 +123,17 @@ test("断流、非法 JSON、服务错误、截断的工具请求均不重放，
   assert.equal(sent.length, 6);
   assert.equal(rounds, 2);
 });
+
+test("inline reasoning markers split across frames cannot appear in previews or completed JSON", async t=>{
+  const sent = mock(t,
+    sse([" <thi","nk>","hidden", " details</th","ink>\n", "译文", " <think> literal"].map(content=>delta({content})).join("")+"data: [DONE]\n\n"),
+    answer(undefined,"<reasoning>hidden</reasoning>正文"),
+    sse(delta({content:"<thinking>unfinished"})+"data: [DONE]\n\n"));
+  const parts:string[]=[];
+  const options={onText:(part:string)=>parts.push(part)};
+  assert.equal((await chat(profile,messages,options)).text,"\n译文 <think> literal");
+  assert.equal((await chat(profile,messages,options)).text,"正文");
+  await assert.rejects(chat(profile,messages,options),/有效回答/);
+  assert.equal(parts.join(""),"\n译文 <think> literal正文");
+  assert.equal(sent.length,3);
+});

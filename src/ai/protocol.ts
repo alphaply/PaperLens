@@ -94,11 +94,54 @@ function appendCalls(calls: Map<number, Call>, incoming: unknown, streaming: boo
   }
 }
 
+// Some compatible providers prefix content with an inline reasoning block.
+// Hold only a possible delimiter, never the reasoning itself. Ordinary content
+// (including tags quoted later in the answer) continues to stream unchanged.
+function visibleContent(emit: (delta: string) => void) {
+  const tags = ["<think>", "<thinking>", "<reasoning>"];
+  let prefix = "", closing = "", started = false;
+  return (delta: string, end = false) => {
+    if (started) return emit(delta);
+    let part = prefix + delta;
+    prefix = "";
+    while (true) {
+      if (closing) {
+        const index = part.toLowerCase().indexOf(closing);
+        if (index < 0) {
+          prefix = part.slice(1 - closing.length);
+          return;
+        }
+        part = part.slice(index + closing.length);
+        closing = "";
+      }
+      const trimmed = part.trimStart().toLowerCase();
+      const tag = tags.find(t => trimmed.startsWith(t));
+      if (tag) {
+        part = part.trimStart().slice(tag.length);
+        closing = "</" + tag.slice(1);
+      } else if (!end && tags.some(t => t.startsWith(trimmed))) {
+        prefix = part;
+        return;
+      } else {
+        started = true;
+        return emit(part);
+      }
+    }
+  };
+}
+
 export async function completion(response: Response, signal: AbortSignal, stream: boolean, onText?: (delta: string) => void) {
   const type = response.headers.get("content-type")?.toLowerCase() ?? "";
-  const streaming = type.includes("text/event-stream") || (stream && !type.includes("json"));
+  // Some proxies label SSE as JSON. frames() sniffs the wire format and
+  // accepts a complete JSON response too, without a second request.
+  const streaming = type.includes("text/event-stream") || (stream && !!response.body?.getReader);
   const calls = new Map<number, Call>();
   let usage: unknown, text = "", finish = "", terminal = false;
+  const visible = visibleContent(delta => {
+    if (!delta) return;
+    text += delta;
+    onText?.(delta);
+  });
   function accept(data: unknown) {
     check(signal);
     if (!object(data)) invalid();
@@ -121,10 +164,7 @@ export async function completion(response: Response, signal: AbortSignal, stream
     if (!object(message)) invalid();
     if (message.content != null) {
       if (typeof message.content !== "string") invalid();
-      if (message.content) {
-        text += message.content;
-        onText?.(message.content);
-      }
+      if (message.content) visible(message.content);
     }
     if (message.tool_calls != null) appendCalls(calls, message.tool_calls, streaming);
     if (first.finish_reason != null) {
@@ -147,5 +187,6 @@ export async function completion(response: Response, signal: AbortSignal, stream
     accept(parse(await response.text()));
   }
   check(signal);
+  visible("", true);
   return { text, usage, finish, calls: Array.from(calls.values()) };
 }

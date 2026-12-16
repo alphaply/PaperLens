@@ -41,6 +41,10 @@ interface ReaderHost {
   tabID?: string;
   _window: Window;
   _iframe?: HTMLElement;
+  _type?: string;
+  _initPromise?: Promise<unknown>;
+  _isUninitialized?: boolean;
+  _isTabClosed?: boolean;
   _bottomPlaceholderHeight?: number;
   _isReadOnly?(): boolean;
   _internalReader: any;
