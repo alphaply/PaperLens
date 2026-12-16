@@ -181,21 +181,28 @@ export function openPDF(reader: ReaderHost) {
     }
     return { ...meta, page, render };
   }
+  async function charData(index: number, signal: AbortSignal) {
+    verify(signal);
+    source(index);
+    const data = view._pdfPages?.[index]?.chars
+      ? view._pdfPages[index]
+      : unwrap(await bounded(pdf.getPageData(options({ pageIndex: index })), signal, 3000));
+    verify(signal);
+    return data;
+  }
   async function text(index: number, signal: AbortSignal): Promise<string> {
     verify(signal);
     source(index);
     let result = "";
     if (pdf.getPageData || view._pdfPages?.[index]?.chars) {
       try {
-        const data = view._pdfPages?.[index]?.chars
-          ? view._pdfPages[index]
-          : unwrap(await bounded(pdf.getPageData(options({ pageIndex: index })), signal, 2200));
-        verify(signal);
+        const data = await charData(index, signal);
         const chars = data?.chars;
         for (let i = 0; i < Math.min(chars?.length ?? 0, 24000) && result.length < 24000; i++) {
           const ch = chars[i];
-          if (typeof ch.u === "string")
-            result += ch.u + (ch.paragraphBreakAfter || ch.lineBreakAfter ? "\n" : ch.spaceAfter ? " " : "");
+          const value = ch.c || ch.u;
+          if (!ch.ignorable && typeof value === "string")
+            result += value + (ch.paragraphBreakAfter || ch.lineBreakAfter ? "\n" : ch.spaceAfter ? " " : "");
         }
       } catch {
         verify(signal);
@@ -216,7 +223,7 @@ export function openPDF(reader: ReaderHost) {
       .replace(/[ \t]+/g, " ")
       .trim();
   }
-  return { pageIndex, count, getPage, text, source, verify };
+  return { pageIndex, count, getPage, text, source, verify, charData };
 }
 export async function currentPage(reader: ReaderHost, signal = new AbortController().signal) {
   const pdf = openPDF(reader);

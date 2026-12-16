@@ -1,6 +1,8 @@
 import { instructions } from "./batch";
-import { changed, mountChat } from "./chat";
-import { choose, hydrate, openSettings, problem } from "./config";
+import { attachDock } from "./dock";
+import { documentID, selectedPosition } from "./annotations";
+import { changed, mountChat, type ReadingTab } from "./chat";
+import { Notice, choose, hydrate, openSettings, problem } from "./config";
 import { Sessions, type Selection, type Turn } from "./session";
 import type { Runtime } from "./runtime";
 import { action, copyText, icon, readingRoot } from "./readingView";
@@ -12,63 +14,76 @@ export type ReaderEvent = {
   reader: ReaderHost;
   doc: Document;
   append: (node: HTMLElement) => void;
-  params: { annotation?: { text?: string; pageLabel?: string; position?: { pageIndex: number } } };
+  params: {
+    annotation?: { text?: string; pageLabel?: string; position?: Parameters<typeof selectedPosition>[0] };
+  };
 };
 export class Readers {
   sessions = new Sessions();
-  extra = new Map<ReaderHost, () => void>();
+  docks = new Map<
+    HTMLElement,
+    { itemID: number; dock: ReturnType<typeof attachDock>; view: ReturnType<typeof mountChat> }
+  >();
   nodes = new Set<WeakRef<HTMLElement>>();
   answers = new Map<ReaderHost, () => void>();
   paneID = "";
   constructor(public runtime: Runtime) {}
-  mount(host: HTMLElement, reader: ReaderHost) {
+  mount(host: HTMLElement, reader: ReaderHost, dock?: ReturnType<typeof attachDock>) {
     const item = Zotero.Items.get(reader.itemID);
-    return mountChat(host, this.runtime, reader, item, this.sessions.get(item), () => this.float(reader));
+    return mountChat(
+      host,
+      this.runtime,
+      reader,
+      item,
+      this.sessions.get(item),
+      dock?.expand,
+      dock ? () => dock.show(false) : undefined,
+    );
   }
-  async reveal(reader: ReaderHost) {
+  launcher(host: HTMLElement, reader: ReaderHost) {
+    const box = readingRoot(host, "pl-tools pl-launcher");
+    for (const mode of ["chat", "outline", "notes"] as const)
+      button(box, { chat: "打开纸镜", outline: "AI 大纲", notes: "AI 批注" }[mode], () =>
+        this.reveal(reader, mode),
+      );
+    return () => box.remove();
+  }
+  reveal(reader: ReaderHost, mode?: ReadingTab, toggle = false) {
     if (this.runtime.stopped) return;
-    const doc = reader._window.document;
-    try {
-      if (reader.tabID) {
-        const context = doc.getElementById("zotero-context-pane") as any;
-        const details = doc.getElementById(reader.tabID + "-context") as any;
-        if (context && details) {
-          context.collapsed = false;
-          context.mode = "item";
-          const pane = details.getEnabledPane(this.paneID);
-          if (pane) {
-            const section = pane.querySelector("collapsible-section");
-            if (section) section.open = true;
-            await details.scrollToPane(this.paneID, "instant");
-            const input = pane.querySelector(".pl-chat textarea");
-            if (input) {
-              input.focus();
-              return;
-            }
-          }
-        }
-      }
-    } catch {
-      /* Host layout or custom section unavailable. */
+    const frame = reader._iframe;
+    if (!frame?.parentElement || !frame.isConnected) {
+      reader._window?.alert?.("暂时无法停靠纸镜，请等待 PDF 加载后重试。");
+      return;
     }
-    this.float(reader);
-  }
-  float(reader: ReaderHost) {
-    if (this.runtime.stopped || this.extra.has(reader)) return;
-    // Keep the fallback inside the reader tab so it cannot cover another PDF.
-    const doc = reader._iframeWindow?.document ?? reader._window.document;
-    const item = Zotero.Items.get(reader.itemID);
-    const panel = readingRoot(doc.body ?? doc.documentElement, "pl-floating");
-    const close = () => {
-      doc.defaultView?.removeEventListener("unload", close);
-      release();
-      this.extra.delete(reader);
-      panel.remove();
-    };
-    const release = mountChat(panel, this.runtime, reader, item, this.sessions.get(item), undefined, close);
-    this.extra.set(reader, close);
-    doc.defaultView?.addEventListener("unload", close, { once: true });
-    panel.querySelector("textarea")?.focus();
+    let mounted = this.docks.get(frame);
+    if (mounted && mounted.itemID !== reader.itemID) {
+      mounted.dock.destroy();
+      mounted = undefined;
+    }
+    if (!mounted) {
+      const dock = attachDock(frame, reader, () => {
+        const entry = this.docks.get(frame);
+        this.docks.delete(frame);
+        entry?.view();
+      });
+      try {
+        const view = this.mount(dock.host, reader, dock);
+        mounted = { itemID: reader.itemID, dock, view };
+        dock.show(true);
+        this.docks.set(frame, mounted);
+      } catch (e) {
+        dock.destroy();
+        throw e;
+      }
+    } else if (toggle && mounted.dock.visible) {
+      mounted.dock.show(false);
+      return;
+    } else mounted.dock.show(true);
+    if (mode) mounted.view.show(mode);
+    mounted.view.resize();
+    if (!mounted.dock.host.querySelector<HTMLElement>(".pl-bottom")?.hidden)
+      mounted.dock.host.querySelector("textarea")?.focus();
+    return mounted.view;
   }
   append(event: ReaderEvent) {
     const box = event.doc.createElementNS("http://www.w3.org/1999/xhtml", "div") as HTMLElement;
@@ -79,7 +94,13 @@ export class Readers {
   }
   toolbar = (event: ReaderEvent) => {
     if (!event.reader.itemID) return;
-    action(this.append(event), "lens", "纸镜对话", () => void this.reveal(event.reader), "纸镜对话");
+    action(
+      this.append(event),
+      "lens",
+      "纸镜对话",
+      () => this.reveal(event.reader, undefined, true),
+      "纸镜对话",
+    ).title = "打开或收起纸镜侧栏";
   };
   selection = (event: ReaderEvent) => {
     const { reader, params } = event;
@@ -91,11 +112,25 @@ export class Readers {
       pageIndex !== undefined && Number.isInteger(pageIndex) && pageIndex >= 0
         ? { pageIndex, label: anno?.pageLabel }
         : undefined;
+    const native = selectedPosition(anno?.position);
+    let original: number | undefined;
+    try {
+      original = documentID(reader);
+    } catch {
+      /* A non-PDF selection can still be translated. */
+    }
     const selection: Selection = { text, source };
     const panel = this.append(event);
     const id = reader.itemID;
+    const valid = () => {
+      try {
+        return reader.itemID === id && (!original || original === documentID(reader));
+      } catch {
+        return false;
+      }
+    };
     const transfer = (note: HTMLElement, result?: Turn, endpoint?: string) => {
-      if (reader.itemID !== id) {
+      if (!valid()) {
         note.textContent = "附件已切换。";
         return false;
       }
@@ -113,14 +148,14 @@ export class Readers {
         state.endpoint = endpoint;
       } else state.selection = selection;
       changed(state);
-      void this.reveal(reader);
+      this.reveal(reader, "chat");
       return true;
     };
     for (const title of ["翻译", "解释"] as const) button(panel, title, () => void request(title));
     const hint = status(panel);
     button(panel, "追问", () => transfer(hint));
     const request = async (title: "翻译" | "解释") => {
-      if (reader.itemID !== id || this.runtime.stopped) return;
+      if (!valid() || this.runtime.stopped) return;
       const selected = choose("translate");
       if (!selected) {
         openSettings();
@@ -159,6 +194,29 @@ export class Readers {
         if (transfer(note, result, selected.baseURL)) close();
       });
       follow.hidden = true;
+      const review = button(foot, "预览批注", async () => {
+        if (!result || !source || !original) return;
+        try {
+          if (id !== reader.itemID || original !== documentID(reader))
+            throw new Notice("附件已变化，请重新划选。");
+          const view = this.reveal(reader, "notes");
+          if (!view) return;
+          await view.addNote({
+            document: original,
+            pages: [source.pageIndex + 1],
+            page: source.pageIndex + 1,
+            selection: native,
+            quote: text,
+            comment: result.answer.slice(0, 4000),
+            category: "解读",
+            selected: false,
+          });
+          close();
+        } catch (e) {
+          note.textContent = problem(e);
+        }
+      });
+      review.hidden = true;
       imeGuard(layer, (e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
@@ -182,7 +240,7 @@ export class Readers {
           c.signal,
           {
             onText: (delta) => {
-              if (!layer.isConnected || id !== reader.itemID) {
+              if (!layer.isConnected || !valid()) {
                 close();
                 return;
               }
@@ -197,7 +255,7 @@ export class Readers {
             },
           },
         );
-        if (c.signal.aborted || reader.itemID !== id) throw new Error();
+        if (c.signal.aborted || !valid()) throw new Error();
         answer = response.text;
         note.textContent = describe(response.usage);
         result = {
@@ -219,14 +277,18 @@ export class Readers {
           copy.disabled = !answer;
           stop.hidden = true;
           follow.hidden = false;
+          review.hidden = !result || !source || !original;
         }
       }
     };
   };
+  unload(doc: Document) {
+    for (const [frame, { dock }] of this.docks) if (frame.ownerDocument === doc) dock.destroy();
+  }
   dispose() {
     for (const state of this.sessions.all.values()) state.active?.abort();
     for (const close of this.answers.values()) close();
-    for (const close of this.extra.values()) close();
+    for (const { dock } of this.docks.values()) dock.destroy();
     for (const ref of this.nodes) ref.deref()?.remove();
     this.sessions.all.clear();
     this.nodes.clear();

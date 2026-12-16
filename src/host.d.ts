@@ -13,6 +13,8 @@ interface PaperItem {
   key: string;
   libraryID: number;
   parentID?: number;
+  parentItem?: PaperItem;
+  getAnnotations?(): Array<{ annotationText: string; annotationPosition: string }>;
   isAttachment?(): boolean;
   isPDFAttachment?(): boolean;
   attachmentFilename?: string;
@@ -29,6 +31,9 @@ interface ReaderHost {
   itemID: number;
   tabID?: string;
   _window: Window;
+  _iframe?: HTMLElement;
+  _bottomPlaceholderHeight?: number;
+  _isReadOnly?(): boolean;
   _internalReader: any;
   _iframeWindow: Window;
   navigate(to: { pageIndex: number }): Promise<void>;

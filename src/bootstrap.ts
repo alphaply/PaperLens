@@ -15,6 +15,7 @@ type Main = { window: Window };
 const cleanup: (() => void)[] = [];
 const mounted = new Map<HTMLElement, () => void>();
 let runtime: Runtime | undefined;
+let currentReaders: Readers | undefined;
 
 function ensureGlobals() {
   // Some Zotero builds omit AbortController from wantGlobalProperties.
@@ -62,6 +63,7 @@ function detach(host: HTMLElement) {
 function onMainWindowUnload({ window }: Main) {
   const doc = window.document;
   detachTask(doc);
+  currentReaders?.unload(doc);
   for (const host of mounted.keys()) if (host.ownerDocument === doc) detach(host);
   doc.getElementById("paperlens-fluent")?.remove();
   doc.querySelectorAll(".pl-overlay").forEach((node) => node.remove());
@@ -71,7 +73,7 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
   ensureGlobals();
   const app = (runtime = new Runtime());
   await app.ledger.init();
-  const readers = new Readers(app);
+  const readers = (currentReaders = new Readers(app));
   const icon = rootURI + "icon.svg";
   try {
     for (const window of Zotero.getMainWindows()) onMainWindowLoad({ window });
@@ -142,7 +144,7 @@ async function startup({ id: pluginID, rootURI }: { id: string; rootURI: string 
         const tab = details?.dataset.tabId;
         if (tab) {
           const reader = Zotero.Reader.getByTabID(tab);
-          if (reader?.itemID) mounted.set(body, readers.mount(body, reader));
+          if (reader?.itemID) mounted.set(body, readers.launcher(body, reader));
           else body.textContent = "请等待阅读器加载后重新打开纸镜。";
         } else if (tabType === "library" && item?.isRegularItem()) detail(body, item, app);
       },
@@ -173,6 +175,7 @@ async function shutdown() {
       Zotero.debug("PaperLens: failed to remove a registration");
     }
   }
+  currentReaders = undefined;
   listeners.clear();
   await flush;
 }

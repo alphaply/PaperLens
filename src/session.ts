@@ -32,6 +32,7 @@ export type Session = {
   attachmentID?: number;
   draft: string;
   autoRead?: boolean;
+  onlyCurrent?: boolean;
   search?: "Tavily" | "Exa";
   generatedDraft?: string;
   images: ImagePart[];
@@ -216,19 +217,22 @@ async function documentParts(
   limit: number,
   vision: boolean,
   images: ImagePart[],
+  onlyCurrent = false,
 ) {
   const sources: Source[] = [];
   const notes: string[] = [];
   let body = "",
     cost = 0;
   const pdf = openPDF(reader);
-  const explicit = requested(query);
+  const explicit = onlyCurrent ? [] : requested(query);
   const indexes = explicit.filter((i) => i >= 0 && i < pdf.count);
   if (indexes.length < explicit.length) notes.push("指定页超出范围");
-  const priority = [...new Set([...indexes, pdf.pageIndex, 0, pdf.count - 1])];
+  const priority = onlyCurrent
+    ? [pdf.pageIndex]
+    : [...new Set([...indexes, pdf.pageIndex, 0, pdf.count - 1])];
   const order = new Set(priority);
   // Sample across large documents without indexing the library or stalling the reader.
-  for (let i = 0; i < Math.min(pdf.count, 72); i++)
+  for (let i = 0; !onlyCurrent && i < Math.min(pdf.count, 72); i++)
     order.add(Math.floor((i * pdf.count) / Math.min(pdf.count, 72)));
   const pages: { index: number; text: string; rank: number }[] = [];
   const deadline = Date.now() + 7000;
@@ -376,6 +380,7 @@ export async function prepareReading(
         allowance,
         profile.vision !== false,
         images,
+        state.onlyCurrent,
       );
       body = parts.body;
       budget.document = parts.cost;

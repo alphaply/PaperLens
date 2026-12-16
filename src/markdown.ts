@@ -18,7 +18,7 @@ function inline(parent: HTMLElement, value: string, depth = 0) {
     return;
   }
   const pattern =
-    /\x60([^\x60\n]{1,1000})\x60|(!?)\[([^\]\n]{1,512})\]\(([^()\s]{1,2048})\)|(\*\*|__|~~|\*|_)([^\n]{1,600}?)\5|<(https?:\/\/[^\s<>]{1,2048})>/gi;
+    /\x60([^\x60\n]{1,1000})\x60|(!?)\[([^\]\n]{1,512})\]\(([^()\s]{1,2048})\)|(\*\*\*|___|\*\*|__|~~|\*|_)([^\n]{1,600}?)\5|<(https?:\/\/[^\s<>]{1,2048})>/gi;
   let offset = 0;
   for (const m of value.matchAll(pattern)) {
     parent.append(value.slice(offset, m.index));
@@ -28,7 +28,8 @@ function inline(parent: HTMLElement, value: string, depth = 0) {
       else external(parent, m[3], m[4]);
     } else if (m[5]) {
       const tag = m[5] === "~~" ? "del" : m[5].length === 2 ? "strong" : "em";
-      inline(el(parent, tag), m[6], depth + 1);
+      const target = m[5].length === 3 ? el(parent, "strong") : parent;
+      inline(el(target, tag), m[6], depth + 1);
     } else external(parent, m[7], m[7]);
     offset = m.index + m[0].length;
   }
@@ -64,6 +65,11 @@ export function markdown(parent: HTMLElement, text: string) {
       const start = ++i;
       while (i < lines.length && !lines[i].trimStart().startsWith(fence[1])) i++;
       el(el(parent, "pre"), "code", lines.slice(start, i).join("\n"));
+      block = undefined;
+      continue;
+    }
+    if (/^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line)) {
+      el(parent, "hr");
       block = undefined;
       continue;
     }

@@ -31,7 +31,7 @@ test("composition, code 229 and post-composition Enter lock guard IME input", (t
 
 test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans up and reloads", async () => {
   const { window, document } = parseHTML(
-    "<html><head></head><body><item-details data-tab-id='first'><div id='body'></div></item-details></body></html>",
+    "<html><head></head><body><tab-content><browser></browser></tab-content><item-details data-tab-id='first'><div id='body'></div></item-details></body></html>",
   );
   // linkedom supplies only a getter for select.value.
   const proto = Object.getPrototypeOf(document.createElement("select"));
@@ -66,7 +66,7 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
     isRegularItem: () => true,
     getField: (k: string) => (k === "extra" ? "titleTranslation: 纸镜" : "paper"),
   };
-  const reader = { itemID: 1, tabID: "first", _window: window };
+  const reader = { itemID: 1, tabID: "first", _window: window, _iframe: document.querySelector("browser") };
   let count = 0;
   const config = {
     profiles: [{ name: "Model", model: "test", id: "a", baseURL: "https://model.invalid" }],
@@ -126,7 +126,11 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
   assert.match(host.textContent!, /保存配置/);
   const body = document.getElementById("body")!;
   registrations.get("section").onRender({ body, item, tabType: "reader" });
-  const box = body.querySelector("textarea")!;
+  assert.equal(body.querySelector(".pl-chat"), null);
+  assert.equal(body.querySelectorAll("button").length, 3);
+  body.querySelector("button")!.click();
+  const dock = document.querySelector(".pl-dock")!;
+  const box = dock.querySelector("textarea")!;
   box.value = "test";
   box.dispatchEvent(new window.Event("input"));
   const key = (shiftKey: boolean) =>
@@ -136,9 +140,9 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
   key(false);
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(count, 1);
-  assert.match(body.querySelector(".pl-flow")!.textContent!, /untrusted/);
-  assert.equal(body.querySelectorAll("img").length, 0);
-  assert.match(body.querySelector(".pl-flow")!.textContent!, /入 3/);
+  assert.match(dock.querySelector(".pl-flow")!.textContent!, /untrusted/);
+  assert.equal(dock.querySelectorAll("img").length, 0);
+  assert.match(dock.querySelector(".pl-flow")!.textContent!, /入 3/);
   const popup = document.createElement("div");
   document.body.append(popup);
   registrations.get("renderTextSelectionPopup")({
@@ -307,6 +311,7 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
   assert.equal(registrations.size, 0);
   assert.equal(popup.children.length, 0);
   assert.equal(body.children.length, 0);
+  assert.equal(document.querySelectorAll(".pl-dock,.pl-splitter,[data-pl-docked]").length, 0);
   assert.equal(document.getElementById("paperlens-fluent"), null);
   assert.equal(Zotero.PaperLens, undefined);
   await sandbox.startup(params);

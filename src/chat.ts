@@ -8,6 +8,8 @@ import { external, markdown } from "./markdown";
 import { searchProvider, searchWeb } from "./search";
 import { button, el, imeGuard, input, option, row, status } from "./ui";
 
+import { studyView } from "./studyView";
+export type ReadingTab = "chat" | "outline" | "notes";
 export function changed(state: Session, delta?: string) {
   for (const notify of state.observers) {
     try {
@@ -23,33 +25,54 @@ export function mountChat(
   reader: ReaderHost,
   attachment: PaperItem,
   state: Session,
-  expand?: () => void,
+  expand?: () => boolean,
   close?: () => void,
 ) {
   const doc = host.ownerDocument;
   const parent = attachment.parentID ? Zotero.Items.get(attachment.parentID) : attachment;
   const panel = readingRoot(host, "pl-chat");
   const lifetime = runtime.controller();
-  const top = el(panel, "div", "", "pl-head");
-  icon(top, "lens");
-  el(top, "strong", "纸镜对话").title = attachment.getField("title");
-  const clear = action(top, "trash", "清空对话", () => {
-    if (state.active) return;
-    if (!doc.defaultView?.confirm("清空此附件的对话、选文、图片和草稿？此操作无法撤销。")) return;
-    reset(state);
-    context.close();
-    changed(state);
-    area.focus();
+  let owned: AbortController | undefined;
+  const top = el(panel, "div", "", "pl-tabs");
+  const tabs = el(top, "div", "", "pl-tablist");
+  tabs.setAttribute("role", "tablist");
+  const tabButtons = (["chat", "outline", "notes"] as const).map((mode, i) => {
+    const b = button(tabs, ["对话", "大纲", "批注"][i], () => show(mode));
+    b.dataset.mode = mode;
+    b.setAttribute("role", "tab");
+    b.title = ["阅读对话", "AI 大纲", "AI 批注"][i];
+    return b;
   });
-  action(top, "settings", "模型与搜索设置", openSettings);
-  if (expand) action(top, "expand", "展开对话", expand);
+  const menu = el(panel, "div", "", "pl-menu");
+  menu.hidden = true;
+  const more = action(top, "more", "更多操作", () => toggle(menu, more));
+  more.setAttribute("aria-expanded", "false");
+  const clear = action(
+    menu,
+    "trash",
+    "清空对话",
+    () => {
+      if (state.active) return;
+      if (!doc.defaultView?.confirm("清空此附件的对话、选文、图片和草稿？此操作无法撤销。")) return;
+      reset(state);
+      context.close();
+      changed(state);
+      if (!bottom.hidden) area.focus();
+    },
+    "清空对话",
+  );
+  action(menu, "settings", "模型与搜索设置", openSettings, "模型与搜索设置");
+  if (expand) {
+    action(top, "expand", "展开侧栏", () => {
+      expand();
+    });
+  }
   if (close) action(top, "close", "关闭纸镜", close);
   const flow = el(panel, "div", "", "pl-flow");
   flow.setAttribute("role", "log");
   flow.tabIndex = 0;
   const bottom = el(panel, "div", "", "pl-bottom");
   const note = status(bottom);
-  const disclosure = el(bottom, "div", "", "pl-meta");
   const query = el(bottom, "div", "", "pl-meta pl-query");
   const composer = el(bottom, "div", "", "pl-composer");
   const attachments = el(composer, "div", "", "pl-files");
@@ -58,8 +81,42 @@ export function mountChat(
   area.setAttribute("aria-label", "向纸镜提问");
   area.rows = 2;
   const actions = el(composer, "div", "", "pl-actions");
-  const page = action(actions, "image", "加当前页", () => void capture(false));
-  const crop = action(actions, "crop", "框选页面区域", () => void capture(true));
+  const files = el(panel, "div", "", "pl-menu pl-add");
+  files.hidden = true;
+  const add = action(actions, "plus", "添加材料", () => toggle(files, add));
+  add.setAttribute("aria-expanded", "false");
+  function hideMenus() {
+    files.hidden = menu.hidden = true;
+    for (const b of [add, more]) b.setAttribute("aria-expanded", "false");
+  }
+  function toggle(box: HTMLElement, b: HTMLElement) {
+    const open = box.hidden;
+    hideMenus();
+    context.close();
+    box.hidden = !open;
+    b.setAttribute("aria-expanded", String(open));
+    if (open) box.querySelector("button")?.focus();
+  }
+  function outside(e: Event) {
+    if (files.hidden && menu.hidden) return;
+    if (
+      !panel.contains(e.target as Node) ||
+      ![more, add, menu, files].some((b) => b.contains(e.target as Node))
+    )
+      hideMenus();
+  }
+  doc.addEventListener("pointerdown", outside, true);
+  doc.addEventListener("focusin", outside, true);
+  menu.onclick = files.onclick = hideMenus;
+  panel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && (!files.hidden || !menu.hidden)) {
+      (files.hidden ? more : add).focus();
+      hideMenus();
+      e.stopPropagation();
+    }
+  });
+  const page = action(files, "image", "加当前页", () => void capture(false), "加当前页");
+  const crop = action(files, "crop", "框选页面区域", () => void capture(true), "框选页面区域");
   const web = action(actions, "web", "本次联网搜索", () => {
     if (state.active) return;
     state.search = state.search ? undefined : searchProvider();
@@ -67,22 +124,32 @@ export function mountChat(
     changed(state);
   });
   const context = contextRing(actions, panel, () => runtime.ledger.summary());
-  const auto = action(
-    actions,
-    "page",
-    "自动阅读当前 PDF",
-    () => {
-      if (state.active) return;
-      state.autoRead = state.autoRead === false;
-      changed(state);
-    },
-    "自动阅读",
-  );
-  auto.style.setProperty("margin-inline-start", "auto", "important");
+  const auto = el(actions, "select", "", "pl-scope");
+  auto.setAttribute("aria-label", "自动阅读当前 PDF");
+  option(auto, "自动 · 正文", "auto");
+  option(auto, "仅本页", "current");
+  option(auto, "不附正文", "off");
+  auto.onchange = () => {
+    if (state.active) return;
+    state.autoRead = auto.value !== "off";
+    state.onlyCurrent = auto.value === "current";
+    changed(state);
+  };
   const controls = el(composer, "div", "", "pl-controls");
   const model = el(controls, "select");
   model.setAttribute("aria-label", "当前模型");
-  const effort = input(controls, "Effort", state.effort);
+  const quick = el(controls, "select");
+  quick.setAttribute("aria-label", "推理强度");
+  for (const value of ["", "default", "minimal", "low", "medium", "high", "xhigh", "custom"])
+    option(quick, value === "custom" ? "自定义…" : value || "跟随", value);
+  const effort = input(composer, "自定义 Effort", state.effort);
+  quick.onchange = () => {
+    if (state.active) return;
+    effort.hidden = quick.value !== "custom";
+    state.effort = effort.hidden ? quick.value : "";
+    changed(state, "draft");
+    if (!effort.hidden) effort.focus();
+  };
   effort.title = "临时 Effort · 留空跟随配置，default 跟随模型";
   const send = action(controls, "send", "发送", () => void submit());
   const stop = action(controls, "stop", "停止", () => state.active?.abort());
@@ -94,23 +161,40 @@ export function mountChat(
     const item = Zotero.Items.get(reader.itemID);
     return item && !item.deleted && item.libraryID === attachment.libraryID && item.key === attachment.key;
   };
-  const container = host.closest<HTMLElement>("#zotero-view-item");
-  function layout() {
-    const height = container?.clientHeight;
-    if (close) panel.style.setProperty("--pl-height", "84vh");
-    else if (height) {
-      const section = host.closest<HTMLElement>("item-pane-custom-section");
-      const overhead = section ? Math.max(38, section.offsetHeight - panel.offsetHeight) : 50;
-      panel.style.setProperty("--pl-height", Math.max(230, height - overhead - 10) + "px");
+  const outline = studyView(panel, reader, attachment, state, runtime, "outline");
+  const notes = studyView(panel, reader, attachment, state, runtime, "notes");
+  function show(mode: ReadingTab) {
+    context.close();
+    hideMenus();
+    for (const tab of tabButtons) {
+      const selected = mode === tab.dataset.mode;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
     }
+    flow.hidden = bottom.hidden = mode !== "chat";
+    outline.root.hidden = mode !== "outline";
+    notes.root.hidden = mode !== "notes";
+    if (mode === "chat") resize();
+    else (mode === "outline" ? outline : notes).refresh();
   }
-  const Resize = doc.defaultView?.ResizeObserver;
-  const observer = Resize && container ? new Resize(layout) : undefined;
-  if (container) observer?.observe(container);
-  layout();
+  tabs.onkeydown = (e) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    const i = tabButtons.indexOf(e.target as HTMLButtonElement);
+    const next = tabButtons[(i + (e.key === "ArrowRight" ? 1 : 2)) % 3];
+    next.click();
+    next.focus();
+  };
+  show("chat");
+  const resizeObserver = doc.defaultView?.ResizeObserver
+    ? new doc.defaultView.ResizeObserver(() => {
+        if (!bottom.hidden) resize();
+      })
+    : undefined;
+  resizeObserver?.observe(panel);
   function resize() {
     area.style.height = "auto";
-    area.style.height = Math.min(130, Math.max(46, (area.scrollHeight || 0) + 2)) + "px";
+    area.style.height = Math.min(130, Math.max(40, (area.scrollHeight || 0) + 2)) + "px";
   }
   function updateQuery() {
     query.textContent = state.search
@@ -159,8 +243,8 @@ export function mountChat(
   const follow = () => flow.scrollHeight - flow.scrollTop - flow.clientHeight < 44;
   function empty() {
     const box = el(flow, "div", "", "pl-empty");
-    el(box, "h3", "从这篇文献开始");
-    el(box, "p", "直接提问，或划选原文、添加图表，和纸镜一起读。");
+    el(box, "h3", "一起读这篇文献");
+    el(box, "p", "划选一段原文，或从下方问题开始。");
     for (const [key, title, text] of [
       ["summary", "总结本文", "请总结本文的研究问题、方法和主要结论，标出依据页码。"],
       ["page", "解读当前页", "请解读当前页的核心观点、术语和图表。"],
@@ -211,7 +295,7 @@ export function mountChat(
       const article = el(flow, "article");
       el(article, "div", turn.displayQuestion ?? turn.question, "pl-user");
       if (turn.displayQuestion) el(article, "div", "输入过长，已截短发送。", "pl-meta");
-      if (turn.reading) el(article, "div", turn.reading, "pl-meta");
+      if (turn.reading) el(article, "div", turn.reading, "pl-meta pl-reading-status");
       for (const tool of turn.tools)
         el(article, "div", tool === "current_reference" ? "读取当前文献题录" : "调用 " + tool, "pl-meta");
       const response = el(article, "div");
@@ -266,6 +350,8 @@ export function mountChat(
   }
   function render(delta?: string) {
     if (delta === "draft") {
+      if (!outline.root.hidden) outline.refresh();
+      if (!notes.root.hidden) notes.refresh();
       updateDraft();
       return;
     }
@@ -284,24 +370,33 @@ export function mountChat(
       return;
     }
     const busy = !!state.active;
-    for (const b of [clear, model, page, crop, web, auto]) b.disabled = busy;
+    for (const b of [clear, model, page, crop, web, auto, add]) b.disabled = busy;
     area.readOnly = busy;
     send.hidden = busy;
     stop.hidden = !busy;
     note.textContent = state.notice || "";
     const selected = profile();
     model.replaceChildren();
-    option(model, "默认 · " + (choose(task())?.name || "未配置"), "");
+    option(model, choose(task())?.name || "未配置", "");
     for (const p of settings().profiles) option(model, p.name, p.id);
     model.value = state.model ?? "";
     model.title = selected ? selected.name + " · " + selected.model + " · " + selected.baseURL : "请配置模型";
     effort.disabled = busy || selected?.effortEnabled === false;
     effort.placeholder = selected?.effortEnabled === false ? "关闭" : selected?.effort || "Effort";
-    auto.setAttribute("aria-pressed", String(state.autoRead !== false));
-    disclosure.textContent =
+    quick.disabled = effort.disabled;
+    const preset = Array.from(quick.options).some((o) => o.value === (state.effort || ""));
+    quick.value = preset ? state.effort || "" : "custom";
+    quick.options[0].textContent = selected?.effortEnabled === false ? "关闭" : selected?.effort || "跟随";
+    quick.title = effort.title;
+    effort.hidden = preset;
+    auto.value = state.autoRead === false ? "off" : state.onlyCurrent ? "current" : "auto";
+    auto.title =
       state.autoRead === false
-        ? "自动阅读已关 · 仅使用会话与手动材料"
-        : "发送时附正文摘录" + (selected?.vision === false ? " · 图片能力已关" : "，文字不足时可附扫描页图");
+        ? "仅发送会话与手动材料"
+        : (state.onlyCurrent ? "仅附当前页" : "自动附相关正文摘录") +
+          (selected?.vision === false ? " · 图片能力已关" : " · 文字不足时可附扫描页图");
+    if (!outline.root.hidden) outline.refresh();
+    if (!notes.root.hidden) notes.refresh();
     updateDraft();
     context.update(state.turns.at(-1)?.budget, selected?.contextWindow);
     attachments.replaceChildren();
@@ -344,7 +439,7 @@ export function mountChat(
       note.textContent = "一次最多 4 张，请先移除图片。";
       return;
     }
-    const controller = (state.active = runtime.controller());
+    const controller = (owned = state.active = runtime.controller());
     const signal = controller.signal;
     state.notice = "正在本机渲染…";
     changed(state);
@@ -394,7 +489,7 @@ export function mountChat(
     const enabled = state.autoRead !== false;
     const requested = state.search;
     const question = state.draft.trim();
-    const c = (state.active = runtime.controller());
+    const c = (owned = state.active = runtime.controller());
     let turn: Turn | undefined;
     try {
       const p = hydrate(selected);
@@ -475,23 +570,26 @@ export function mountChat(
       changed(state);
     }
   }
-  const unload = () => state.active?.abort();
+  const unload = () => owned?.abort();
   doc.defaultView?.addEventListener("unload", unload, { once: true });
   listeners.add(render);
   state.observers.add(render);
   render();
-  return () => {
-    observer?.disconnect();
-    doc.defaultView?.removeEventListener("unload", unload);
-    const pending = state.active;
-    // A host render can synchronously detach and remount the same section.
-    void Promise.resolve().then(() => {
-      if (!state.observers.size && state.active === pending) pending?.abort();
-    });
-    listeners.delete(render);
-    state.observers.delete(render);
-    lifetime.abort();
-    runtime.release(lifetime);
-    panel.remove();
-  };
+  return Object.assign(
+    () => {
+      resizeObserver?.disconnect();
+      notes.dispose();
+      outline.dispose();
+      doc.removeEventListener("pointerdown", outside, true);
+      doc.removeEventListener("focusin", outside, true);
+      doc.defaultView?.removeEventListener("unload", unload);
+      unload();
+      listeners.delete(render);
+      state.observers.delete(render);
+      lifetime.abort();
+      runtime.release(lifetime);
+      panel.remove();
+    },
+    { show, addNote: notes.add, resize },
+  );
 }
