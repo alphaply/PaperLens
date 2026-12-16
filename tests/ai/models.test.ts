@@ -7,6 +7,44 @@ const openai = { ...profile, baseURL: "https://api.openai.com/v1/", model: "priv
 const pricing = { prompt: "0.00000015", completion: "6e-7", input_cache_read: "0.000000075" };
 const models = (...data: unknown[]) => Response.json({ data });
 
+test("内网服务返回 80 个无价模型，保留顺序、显示名和明确能力，查价不访问公网", async t => {
+  const p = { ...profile, baseURL: "http://100.95.12.34:8181/v1/", model: "fixture-79" };
+  const efforts = ["none", "low", "medium", "high", "max"];
+  const data = Array.from({ length: 80 }, (_, i) => ({
+    id: "fixture-" + i, display_name: "模拟模型 " + i, modalities: { input: ["text", "image"] },
+    tool_call: true, reasoning_levels: efforts, supported_reasoning_levels: [{ effort: "high" }],
+    supported_parameters: ["tools", "reasoning"], private_metadata: "do-not-copy",
+  }));
+  const sent = mock(t, models(...data), models(...data));
+  const rows = await listModels(p);
+  assert.deepEqual(rows.map(row => row.id), data.map(item => item.id));
+  assert.deepEqual(rows[79], { id: p.model, name: "模拟模型 79", vision: true, tools: true, efforts });
+  assert.ok(rows.every(row => !("price" in row)));
+  assert.equal(await lookupPrice(p), null);
+  assert.equal(sent.length, 2);
+  assert.ok(sent.every(r => r.url === p.baseURL + "models" &&
+    new Headers(r.options.headers).get("authorization") === "Bearer " + p.apiKey));
+});
+
+test("只提取明确能力，缺失和关闭可区分，兼容对象档位与每百万单价", async t => {
+  mock(t, models(
+    { id: "plain" },
+    { id: "unknown", display_name: "  ", modalities: { input: [], output: ["image"] }, tool_call: "true",
+      supported_parameters: ["reasoning"], reasoning_levels: ["", false, {}, null, "two words"] },
+    { id: "text", tool_call: false, modalities: { input: ["text"] }, supported_parameters: ["tools"] },
+    { id: "object", display_name: "  示例  ", supported_parameters: ["reasoning", "tools"],
+      supported_reasoning_levels: [{ effort: "high" }, null, { effort: "high" }, { effort: "max" }],
+      pricing: { unit: "per_million", input: "1.25", output: 4, cache_read: 0 } },
+  ));
+  const rows = await listModels({ ...profile, baseURL: "http://172.16.12.34/custom/v1" });
+  const { price, ...last } = rows[3];
+  assert.deepEqual(rows.slice(0, 3), [{ id: "plain" }, { id: "unknown" }, { id: "text", tools: false, vision: false }]);
+  assert.deepEqual(last, { id: "object", name: "示例", tools: true, efforts: ["high", "max"] });
+  assert.equal(price?.input, 1.25);
+  assert.equal(price?.output, 4);
+  assert.equal(price?.cached, 0);
+});
+
 test("OpenRouter 模型列表按 USD/token 转换，零价、缺价、非美元、非法负值分离", async t => {
   const sent = mock(t, models(
     { id: "normal", pricing }, { id: "free", pricing: { prompt: "0", completion: "0" } },

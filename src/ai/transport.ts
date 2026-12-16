@@ -1,3 +1,4 @@
+import { modelAddress, modelAddressHint } from "../modelAddress";
 import { object } from "./types";
 
 // Only locally authored diagnostics can escape the transport boundary.
@@ -19,17 +20,12 @@ export function check(signal?: AbortSignal) {
 }
 
 export function endpoint(raw: string): string {
-  const invalid = new AIError("请填写 HTTPS API 地址，本机开发可使用 HTTP。地址不能含凭据、查询或片段。");
-  const value = raw.trim();
-  if (!/^https?:\/\/[^/]/i.test(value) || /[\s\\?#\x00-\x1f]/.test(value)) throw invalid;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(modelAddress(raw));
   } catch {
-    throw invalid;
+    throw new AIError(modelAddressHint);
   }
-  const local = url.hostname === "localhost" || url.hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
-  if ((url.protocol !== "https:" && !local) || url.username || url.password) throw invalid;
   const path = url.pathname.replace(/\/+$/, "");
   if (/\/(?:responses|completions)$/.test(path) && !path.endsWith("/chat/completions")) {
     throw new AIError("请填写 Chat Completions 的 API 基础地址。");
@@ -119,7 +115,7 @@ export async function request<T>(
         method: body ? "POST" : "GET", headers, body, signal: current,
         credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
       }), current);
-      if (response.redirected || (response.url && new URL(response.url).origin !== new URL(url).origin)) {
+      if (response.redirected || (response.url && response.url !== url)) {
         throw new AIError("已阻止模型服务重定向。");
       }
       if (response.ok) return await cancellable(consume(response, current), current);

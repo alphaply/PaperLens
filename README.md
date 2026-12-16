@@ -4,15 +4,27 @@
 
 **[下载最新稳定版](https://github.com/alphaply/PaperLens/releases/latest)** · [查看历史版本](https://github.com/alphaply/PaperLens/releases)
 
-**0.1.1 安装修复**　0.1.0 缺少 Zotero 要求的更新地址，会被 Zotero 10.0.10 拒绝安装。遇到此问题请先手动安装一次 [PaperLens-0.1.1.xpi](https://github.com/alphaply/PaperLens/releases/download/v0.1.1/PaperLens-0.1.1.xpi)，无需等待旧版自动更新。
+**0.1.2 设置页更新**　新增内网 HTTP 模型服务、按名称或 ID 搜索模型、服务端能力和推理档位显示。WebDAV 有了独立标签页，编辑模型时也能查看和测试连接。已安装 0.1.1 的用户可在 Zotero 插件管理器检查更新。0.1.0 缺少更新地址，请直接安装最新版。
 
 ## 安装和首次使用
 
 1. 打开[最新稳定版](https://github.com/alphaply/PaperLens/releases/latest)，在附件（Assets）中下载 `PaperLens-版本号.xpi`。无需下载 `updates.json` 或源码压缩包。
 2. 在 Zotero 的「工具 → 插件」中点齿轮，选择「从文件安装插件」，选中 XPI。无需另外安装 Node.js、Python 或 OCR 服务。
-3. 在「设置 → 纸镜 PaperLens」填写 OpenAI 兼容的 Chat Completions 基础地址、API Key 和模型名。地址须用 HTTPS，本机回环地址可用 HTTP。模型列表不可用时可手填 ID。
-4. 「测试并保存」发送内置短句并测试流式返回。「测试图片」另发一张蓝色小图。两者均可能计费，不读取文库。「仅保存」跳过生成测试，缺少单价时仍会查询定价。
-5. 在高级区添加命名配置，为翻译、问答、看图独立选择模型。未分配的任务默认用列表首项。图片、工具、Effort 开关默认开启，可单独关闭。Effort 留空或填 `default` 会省略推理参数。
+3. 在「设置 → 纸镜 PaperLens → 模型连接」填写 OpenAI 兼容的 Chat Completions 基础地址和 API Key，点击「获取模型」。可按模型 ID 或显示名称搜索，选择结果后会填入完整 ID。若服务不提供列表，可直接手填 ID。
+4. 点「保存配置」。如需另行验证，「测试文本」发送内置短句，「测试图片」发送一张蓝色小图。两种测试均可能计费，不读取文库。模型列表中的能力信息由服务商声明。
+5. 在「任务分配」为翻译、问答、看图独立选择模型。未分配的任务默认用列表首项。图片、工具、Effort 默认开启，可单独关闭。选择「跟随模型」时不传推理强度。在「用量与价格」查看费用、刷新单价或设置手动价格。
+
+模型服务推荐使用 HTTPS。HTTP 仅允许本机回环、私有 IPv4 地址和 `100.64.0.0/10` 范围。HTTP 本身不加密，密钥和论文内容可能被读取，请确认网络可信。此例外只适用于模型服务，WebDAV 仍要求 HTTPS 或本机回环地址。
+
+### 设置预览
+
+以下为使用示例数据离线渲染的界面。Zotero 的系统字体和主题可能有所不同。
+
+| 搜索并选择模型 | 同步配置 |
+| --- | --- |
+| ![模型搜索](docs/screenshots/dee.png) | ![WebDAV](docs/screenshots/webdav.png) |
+
+[模型连接](docs/screenshots/model.png) · [用量与价格](docs/screenshots/usage.png) · [深色模式](docs/screenshots/dark.png) · [窄窗口](docs/screenshots/narrow.png)
 
 ## 自动更新
 
@@ -29,9 +41,9 @@
 
 ## 用 WebDAV 在设备间手动同步
 
-在设置页底部展开「WebDAV · 手动同步配置」。新设备即使还没有模型，也可以先连接和拉取。请先保存或放弃模型表单中尚未提交的修改。同步和模型设置操作互斥。
+点击设置页上方的「WebDAV」标签。新设备即使还没有模型，也可以先连接和拉取。切换标签会保留模型草稿，未保存时可以测试连接和预览差异。最终确认上传、拉取或恢复之前请先保存或放弃模型修改。
 
-1. 在每台设备填写已存在的 WebDAV **父目录 URL**，例如 `https://dav.example.org/users/alice/`。插件自动追加 `PaperLens/settings.v1.json`。使用独立于 Zotero 附件同步的目录。输入用户名和临时密码，修改地址或用户名后需重新输入。关闭或重建面板会清空密码。
+1. 在每台设备填写已存在的 WebDAV **父目录 URL**，例如 `https://dav.example.org/users/alice/`。插件自动追加 `PaperLens/settings.v1.json`。使用独立于 Zotero 附件同步的目录。可勾选在本机记住父目录和用户名。密码仅临时使用，修改地址、用户名或关闭面板后需重新输入。
 2. 「测试连接」和预览只读取数据。首次使用且子目录不存在时，明确点击「创建 PaperLens 目录」。需要服务端允许 MKCOL，插件不会创建缺失的父目录。
 3. 在已有模型的设备「预览并上传」，核对两列差异后确认。首次写入要求目标不存在，更新要求强 ETag 仍匹配。上传前会在子目录创建、更新并删除随机探测文件，需要 GET、PUT 和 **DELETE 权限**。条件写入不可靠或探测未通过时不上传配置。断网或取消可能遗留只含数字的探测文件。检查目录还可能用到 PROPFIND。
 4. 在另一台设备「预览并拉取」，核对新增或变化的模型地址，确认后整体替换本机已保存配置。拉取前有本机备份，可通过「预览恢复本机备份」恢复同步字段。若遇冲突，请核对两端后再决定采用哪一份。插件不会在后台自动合并或覆盖。

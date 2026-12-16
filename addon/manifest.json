@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "纸镜 PaperLens",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "中文标题、摘要翻译与 PDF 图文问答",
   "icons": {
     "48": "icon.svg",

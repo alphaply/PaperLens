@@ -3,6 +3,23 @@ import assert from "node:assert/strict";
 import { chat, listModels } from "../../src/ai";
 import { answer, delta, invoke, messages, mock, profile, tool } from "./fixtures";
 
+test("非法内网地址在 GET 和 POST 前拦截，同源路径重定向也不接受", async t => {
+  const baseURL = "http://192.168.30.42:8181/v1";
+  const redirected = Response.json({ data: [] });
+  Object.defineProperty(redirected, "url", { value: baseURL + "/other" });
+  const sent = mock(t, redirected);
+  for (const baseURL of ["http://100.63.255.255", "http://172.32.0.0", "http://10.0.1", "http://100.64.0.1@localhost",
+    "http://192.168.1.1/?key=secret-fixture", "http://10.0.0.1/%2e%2e/v1"]) {
+    const p = { ...profile, baseURL };
+    await assert.rejects(listModels(p), /地址/);
+    await assert.rejects(chat(p, messages), /地址/);
+  }
+  assert.equal(sent.length, 0);
+  await assert.rejects(listModels({ ...profile, baseURL }), /重定向/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].options.redirect, "error");
+});
+
 test("基础地址去尾斜杠和完整路径，支持回环开发，不带空 Key", async t => {
   const bases = [
     ["https://api.openai.com", "https://api.openai.com/v1"],

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { davPanel } from "../src/davPanel";
 import { listeners, settings, writeSettings, type Settings } from "../src/config";
-import { restoreSnapshot, serializeSettings, type SyncSettings } from "../src/sync/index";
+import { createSnapshot, restoreSnapshot, serializeSettings, type SyncSettings } from "../src/sync/index";
 import type { Runtime } from "../src/runtime";
 
 // Only the DOM primitives used by ui.ts and the independent panel.
@@ -11,6 +11,7 @@ class NodeStub {
   style = {};
   value = "";
   type = "";
+  placeholder = "";
   textContent = "";
   isConnected = true;
   disabled = false;
@@ -28,6 +29,7 @@ class NodeStub {
   replaceChildren() { this.children.length = 0; }
   all(): NodeStub[] { return [this, ...this.children.flatMap(c => c.all())]; }
   enter(value: string) { this.value = value; this.oninput?.(); }
+  toggle(checked: boolean) { this.checked = checked; this.onchange?.(); }
 }
 
 const base = "https://dav.example/users/alice";
@@ -35,12 +37,13 @@ const path = base + "/PaperLens/settings.v1.json";
 const configKey = "extensions.paperlens.config.v1";
 const backup = "extensions.paperlens.dav.snapshot.v1";
 const baseline = "extensions.paperlens.dav.baseline.v1";
+const connection = "extensions.paperlens.dav.connection.v1";
 const p = { id: "alpha", name: "本机", model: "model-a", baseURL: "https://model.example/v1" };
 const manual = { source: "手动", input: 3, output: 5, cached: 0, updatedAt: 12 };
 const original = { profiles: [{ ...p, price: manual }], tasks: { chat: p.id } };
 const remote = { profiles: [{ ...p, name: "远端" }], tasks: { translate: p.id } };
 
-function setup(t: TestContext, initial: Settings = original) {
+function setup(t: TestContext, initial: Settings = original, guard?: Parameters<typeof davPanel>[3]) {
   const prefs = new Map([[configKey, JSON.stringify(initial)]]);
   const writes: string[] = [];
   let failBackup = false;
@@ -107,8 +110,13 @@ function setup(t: TestContext, initial: Settings = original) {
     release(c: AbortController) { active.delete(c); },
   };
   const refresh: [string | undefined, string | undefined][] = [];
-  davPanel(root as unknown as HTMLElement, runtime as Runtime, (id, note) => refresh.push([id, note]));
-  const [url, user, password] = root.all().filter(n => n.tag === "input");
+  function mount() {
+    root.replaceChildren();
+    davPanel(root as unknown as HTMLElement, runtime as Runtime, (id, note) => refresh.push([id, note]), guard);
+    const [url, user, password, remember] = root.all().filter(n => n.tag === "input");
+    return { url, user, password, remember };
+  }
+  const { url, user, password, remember } = mount();
   function login() { url.enter(base + "/"); user.enter("alice"); password.enter("private-password"); }
   function find(label: string) { return root.all().find(n => n.tag === "button" && n.textContent === label); }
   function click(label: string) {
@@ -117,18 +125,126 @@ function setup(t: TestContext, initial: Settings = original) {
     return b.onclick!();
   }
   function agree() {
-    const box = root.all().find(n => n.type === "checkbox")!;
-    box.checked = true;
-    box.onchange!();
+    const box = root.all().find(n => n.type === "checkbox" && n.placeholder === "确认模型地址")!;
+    box.toggle(true);
   }
   return {
-    calls, files, network, seed, prefs, writes, root, url, user, password, login, find, click, agree, refresh, active,
+    calls, files, network, seed, prefs, writes, root, url, user, password, remember, mount, login, find, click, agree, refresh, active,
     text: () => root.all().map(n => n.textContent).join("\n"),
     fail: () => { failBackup = true; },
     remove: () => { root.children[0].isConnected = false; mutation(); },
     unload: () => unloaded(),
   };
 }
+
+test("独立页直接显示连接与同步操作，模型草稿只拦截最终确认", async t => {
+  let dirty = true;
+  const busy: boolean[] = [];
+  const ui = setup(t, original, { canReplace: () => !dirty, onBusy: value => busy.push(value) });
+  const folded = ui.root.all().filter(n => n.tag === "details").flatMap(n => n.all());
+  for (const label of ["测试连接", "创建 PaperLens 目录", "预览并上传", "预览并拉取", "预览恢复本机备份"]) {
+    assert.ok(ui.find(label) && !folded.includes(ui.find(label)!));
+  }
+  ui.login();
+  await ui.click("测试连接");
+  await ui.click("创建 PaperLens 目录");
+  assert.deepEqual(ui.calls.map(c => c.method), ["GET", "PROPFIND", "MKCOL"]);
+  assert.deepEqual(busy, [true, false, true, false]);
+  ui.prefs.set(backup, createSnapshot(remote));
+  for (const [preview, confirm] of [
+    ["预览并上传", "确认首次上传"],
+    ["预览并上传", "确认上传并覆盖远端"],
+    ["预览并拉取", "确认拉取并替换本机配置"],
+    ["预览恢复本机备份", "确认恢复"],
+  ]) {
+    if (confirm !== "确认首次上传") ui.seed(remote);
+    busy.length = 0;
+    await ui.click(preview);
+    assert.deepEqual(busy, confirm === "确认恢复" ? [] : [true, false]);
+    const requests = ui.calls.length;
+    busy.length = 0;
+    await ui.click(confirm);
+    assert.match(ui.text(), /请先保存或放弃模型修改/);
+    assert.equal(ui.calls.length, requests);
+    assert.equal(ui.writes.length, 0);
+    assert.equal(ui.refresh.length, 0);
+    assert.deepEqual(busy, []);
+    assert.ok(ui.find(confirm));
+  }
+  dirty = false;
+  await ui.click("确认恢复");
+  assert.equal(ui.refresh.length, 1);
+  assert.deepEqual(busy, []);
+});
+
+test("预览后产生草稿时拦截确认，拉取复查期间也不会覆盖新草稿", async t => {
+  let dirty = false;
+  const busy: boolean[] = [];
+  const ui = setup(t, original, { canReplace: () => !dirty, onBusy: value => busy.push(value) });
+  ui.login();
+  ui.seed(remote);
+  await ui.click("预览并上传");
+  dirty = true;
+  await ui.click("确认上传并覆盖远端");
+  assert.match(ui.text(), /请先保存或放弃模型修改/);
+  assert.ok(ui.calls.every(c => c.method === "GET"));
+  dirty = false;
+  await ui.click("预览并拉取");
+  ui.network.intercept = () => { dirty = true; return undefined; };
+  await ui.click("确认拉取并替换本机配置");
+  assert.match(ui.text(), /请先保存或放弃模型修改/);
+  assert.equal(ui.writes.length, 0);
+  assert.equal(ui.refresh.length, 0);
+  assert.deepEqual(busy, [true, false, true, false, true, false]);
+});
+
+test("主动勾选才记住父目录和用户名，取消后清除，密码始终临时使用", async t => {
+  const ui = setup(t);
+  ui.login();
+  assert.equal(ui.remember.checked, false);
+  assert.equal(ui.writes.length, 0);
+  ui.remember.toggle(true);
+  assert.deepEqual(JSON.parse(ui.prefs.get(connection)!), { baseURL: base, username: "alice" });
+  assert.equal(ui.calls.length, 0);
+  await ui.click("预览并上传");
+  await ui.click("确认首次上传");
+  assert.doesNotMatch(ui.files.get(path)!.body, /alice|dav\.example|private-password/);
+  assert.doesNotMatch(JSON.stringify([...ui.prefs]), /private-password/);
+  ui.unload();
+  const reopened = ui.mount();
+  assert.equal(reopened.remember.checked, true);
+  assert.equal(reopened.url.value, base);
+  assert.equal(reopened.user.value, "alice");
+  assert.equal(reopened.password.value, "");
+  reopened.user.enter("bob");
+  reopened.user.onchange!();
+  assert.equal(JSON.parse(ui.prefs.get(connection)!).username, "bob");
+  reopened.remember.toggle(false);
+  assert.doesNotMatch(JSON.stringify([...ui.prefs]), /alice|bob|dav\.example|private-password/);
+  ui.unload();
+  const cleared = ui.mount();
+  assert.equal(cleared.remember.checked, false);
+  assert.equal(cleared.user.value + cleared.url.value + cleared.password.value, "");
+});
+
+test("拒绝记住含凭据或非本机 HTTP 的 WebDAV 地址，损坏偏好不回填", async t => {
+  const ui = setup(t);
+  ui.login();
+  ui.remember.toggle(true);
+  for (const bad of ["https://name:private-password@dav.example/", "http://100.64.0.1/", "https://dav.example/?key=tmp"]) {
+    ui.url.enter(bad);
+    ui.url.onchange!();
+    ui.password.enter("private-password");
+    await ui.click("测试连接");
+    assert.ok(!ui.prefs.get(connection));
+    assert.equal(ui.calls.length, 0);
+  }
+  ui.unload();
+  ui.prefs.set(connection, JSON.stringify({ baseURL: "http://dav.example/", username: "alice", password: "bad" }));
+  const clean = ui.mount();
+  assert.equal(clean.remember.checked, false);
+  assert.equal(clean.user.value + clean.url.value + clean.password.value, "");
+});
 
 test("连接测试只读，创建子目录必须单击，修改账号或地址即清空临时密码及预览", async t => {
   const ui = setup(t);
@@ -167,7 +283,7 @@ test("首次上传仅在确认后条件写入净化配置，移除探测文件�
   assert.equal(ui.files.get(path)?.body, serializeSettings(original));
   assert.equal(ui.calls.find(c => c.url === path && c.method === "PUT")?.headers.get("if-none-match"), "*");
   assert.deepEqual(ui.writes, [baseline]);
-  assert.doesNotMatch(ui.prefs.get(baseline)!, /private-key|private-password|local-cache|手动/);
+  assert.doesNotMatch(ui.prefs.get(baseline)!, /alice|dav\.example|private-key|private-password|local-cache|手动/);
   assert.equal(ui.active.size, 0);
 });
 
@@ -189,6 +305,17 @@ test("先写入可验证快照再拉取，保留同 ID、地址和模型的手�
   assert.equal(ui.refresh.length, 2);
 });
 
+test("HTTP 内网模型从 HTTPS WebDAV 拉取时可保留同址手动价", async t => {
+  const model = { ...p, baseURL: "http://100.64.0.1/v1" };
+  const ui = setup(t, { profiles: [{ ...model, price: manual }], tasks: {} });
+  ui.seed({ profiles: [{ ...model, name: "远端" }], tasks: {} });
+  ui.login();
+  await ui.click("预览并拉取");
+  await ui.click("确认拉取并替换本机配置");
+  assert.deepEqual(settings().profiles, [{ ...model, name: "远端", price: manual }]);
+  assert.ok(ui.calls.every(c => c.url === path));
+});
+
 test("改址须单独确认，新增、改址、改模型与自动价均不继承单价", async t => {
   const local = { ...original, profiles: [original.profiles[0], { ...p, id: "b", price: manual },
     { ...p, id: "c", price: { ...manual, source: "自动" } }] };
@@ -204,6 +331,8 @@ test("改址须单独确认，新增、改址、改模型与自动价均不继�
   assert.ok(confirm.disabled);
   await confirm.onclick!();
   assert.equal(ui.writes.length, 0);
+  ui.remember.toggle(true);
+  assert.ok(confirm.disabled);
   ui.agree();
   await ui.click("确认拉取并替换本机配置");
   assert.deepEqual(settings(), incoming);
@@ -312,6 +441,21 @@ test("按同一账号与路径的成功基线识别双端改动，换账号不�
   assert.doesNotMatch(ui.text(), /检测到冲突/);
 });
 
+test("兼容旧版基线，成功同步后只留匹配账号和路径的摘要", async t => {
+  const ui = setup(t);
+  ui.prefs.set(baseline, JSON.stringify({
+    username: "alice", baseline: { version: 1, url: path, settings: { profiles: [], tasks: {} } },
+  }));
+  ui.seed(remote);
+  ui.login();
+  assert.equal(ui.remember.checked, false);
+  await ui.click("预览并拉取");
+  assert.match(ui.text(), /检测到冲突/);
+  await ui.click("确认拉取并替换本机配置");
+  assert.doesNotMatch(ui.prefs.get(baseline)!, /alice|dav\.example/);
+  assert.equal(ui.prefs.has(connection), false);
+});
+
 test("损坏和预览后被替换的备份不能恢复", async t => {
   const ui = setup(t);
   ui.prefs.set(backup, "private-error");
@@ -332,7 +476,8 @@ test("损坏和预览后被替换的备份不能恢复", async t => {
 
 for (const action of ["取消操作", "移除面板", "关闭窗口"]) {
   test(action + "中止请求并释放控制器，避免延迟覆盖", async t => {
-    const ui = setup(t);
+    const busy: boolean[] = [];
+    const ui = setup(t, original, { canReplace: () => true, onBusy: value => busy.push(value) });
     ui.login();
     ui.seed(remote);
     await ui.click("预览并拉取");
@@ -340,11 +485,13 @@ for (const action of ["取消操作", "移除面板", "关闭窗口"]) {
       request.signal?.addEventListener("abort", () => reject(new Error("private-error")));
     });
     const pending = ui.click("确认拉取并替换本机配置");
+    assert.deepEqual(busy, [true, false, true]);
     assert.equal(ui.active.size, 1);
     if (action === "取消操作") ui.click(action);
     else if (action === "移除面板") ui.remove();
     else ui.unload();
     await pending;
+    assert.deepEqual(busy, [true, false, true, false]);
     assert.equal(ui.active.size, 0);
     assert.equal(ui.writes.length, 0);
     assert.equal(ui.refresh.length, 0);

@@ -123,7 +123,7 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
   const host = document.createElement("div");
   document.body.append(host);
   Zotero.PaperLens.preferences(host);
-  assert.match(host.textContent!, /测试并保存/);
+  assert.match(host.textContent!, /保存配置/);
   const body = document.getElementById("body")!;
   registrations.get("section").onRender({ body, item, tabType: "reader" });
   const box = body.querySelector("textarea")!;
@@ -167,30 +167,60 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
     return Response.json({ version: 1, settings: config });
   };
   Zotero.PaperLens.preferences(host);
-  const dav = host.querySelector("details:last-child")!;
+  const dav = host.querySelector<HTMLElement>("#pl-panel-dav")!;
   assert.match(dav.textContent!, /手动同步配置/);
   const button = (label: string) =>
     Array.from(host.querySelectorAll("button")).find((b) => b.textContent === label)!;
+  assert.deepEqual(
+    Array.from(host.querySelectorAll("[role=tab]"), (tab) => tab.textContent),
+    ["模型连接", "任务分配", "用量与价格", "WebDAV"],
+  );
+  assert.ok(dav.hidden);
+  button("WebDAV").click();
+  assert.ok(!dav.hidden);
+  assert.equal(dav.querySelector("details > fieldset"), null);
   const [url, user, password] = Array.from(dav.querySelectorAll("input"));
   url.value = "https://dav.invalid/user/";
   user.value = "test";
   password.value = "only-in-memory";
   button("预览并拉取").click();
   assert.deepEqual(requests, ["https://dav.invalid/user/PaperLens/settings.v1.json"]);
+  button("模型连接").click();
+  assert.ok(dav.hidden);
   button("获取模型").click();
   assert.equal(requests.length, 1, "pending DAV operation blocks model requests");
+  button("WebDAV").click();
+  assert.equal(password.value, "only-in-memory");
   release();
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(dav.textContent!, /确认拉取并替换本机配置/);
-  const model = host.querySelector<HTMLInputElement>("input[placeholder^=输入模型]")!;
+  button("模型连接").click();
+  const model = host.querySelector<HTMLInputElement>("#pl-model-id")!;
   model.value = "unsaved";
   model.dispatchEvent(new window.Event("input", { bubbles: true }));
-  assert.equal((dav as HTMLElement).inert, true);
-  assert.match(host.textContent!, /先保存或放弃模型修改/);
+  button("WebDAV").click();
+  assert.ok(!dav.hidden && !dav.inert);
+  button("测试连接").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  button("预览并拉取").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(requests.length, 3, "a draft allows connection tests and previews");
+  const acknowledge = (panel: Element) => {
+    const ack = panel.querySelector<HTMLInputElement>('input[aria-label="确认模型地址"]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new window.Event("change"));
+  };
+  acknowledge(dav);
+  button("确认拉取并替换本机配置").click();
+  assert.match(dav.textContent!, /先保存或放弃模型修改/);
+  assert.equal(requests.length, 3);
   assert.equal(prefs.size, 0);
+  button("模型连接").click();
+  assert.equal(host.querySelector("#pl-model-id"), model);
+  assert.equal(model.value, "unsaved");
   button("放弃模型修改").click();
-  const newPanel = host.querySelector("details:last-child")!;
-  assert.equal((newPanel as HTMLElement).inert, false);
+  button("WebDAV").click();
+  const newPanel = host.querySelector("#pl-panel-dav")!;
   assert.equal(newPanel.querySelector<HTMLInputElement>("input[type=password]")!.value, "");
   const second = Array.from(newPanel.querySelectorAll("input"));
   second[0].value = url.value;
@@ -198,13 +228,81 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
   second[2].value = "only-in-memory";
   button("预览并拉取").click();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const ack = newPanel.querySelector<HTMLInputElement>("input[type=checkbox]")!;
-  ack.checked = true;
-  ack.dispatchEvent(new window.Event("change"));
+  acknowledge(newPanel);
   button("确认拉取并替换本机配置").click();
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(JSON.parse(prefs.get("extensions.paperlens.config.v1")!), config);
   assert.doesNotMatch(JSON.stringify([...prefs]), /only-in-memory/);
+
+  // A previously saved login is scoped to the original service. Exercise the
+  // bundled address validator and model adapter, intercepting every request.
+  const calls: Array<[string, string | null]> = [];
+  const original = { username: config.profiles[0].baseURL, password: "fake-old" };
+  sandbox.Services.logins = { findLogins: () => [original], removeLogin: () => {} };
+  sandbox.fetch = async (url: string, options: RequestInit) => {
+    calls.push([url, new Headers(options.headers).get("Authorization")]);
+    return Response.json({
+      data: [
+        { id: "plain" },
+        {
+          id: "demo-v2",
+          display_name: "Deep Example",
+          modalities: { input: ["image"] },
+          tool_call: true,
+          reasoning_levels: ["minimal", "high"],
+          pricing: { unit: "per_million", input: 1, output: 2 },
+        },
+        { id: "deep-model" },
+      ],
+    });
+  };
+  const edit = (selector: string, value: string) => {
+    const field = host.querySelector<HTMLInputElement>(selector)!;
+    field.value = value;
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    return field;
+  };
+  button("获取模型").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls[0], ["https://model.invalid/v1/models", "Bearer fake-old"]);
+  const secret = edit("#pl-api-key", "fake-unsaved");
+  const mockURL = "http://100.64.0.1:8080/v1";
+  edit("#pl-api-url", mockURL + "/");
+  assert.equal(secret.value, "");
+  assert.match(host.querySelector(".pl-risk")!.textContent!, /HTTP 不加密/);
+  const id = edit("#pl-model-id", "");
+  button("获取模型").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls[1], [mockURL + "/models", null]);
+  assert.match(host.querySelector("#pl-model-status")!.textContent!, /已加载 3/);
+  edit("#pl-model-id", "dee");
+  const options = host.querySelectorAll<HTMLElement>("[role=option]");
+  assert.equal(options.length, 2);
+  assert.match(options[0].textContent!, /demo-v2.*图片.*工具/);
+  options[1].click();
+  assert.equal(id.value, "deep-model");
+  edit("#pl-model-id", "dee");
+  for (const key of ["ArrowDown", "Enter"]) {
+    id.dispatchEvent(Object.assign(new window.Event("keydown"), { key }));
+  }
+  assert.equal(id.value, "demo-v2");
+  assert.equal(id.getAttribute("aria-expanded"), "false");
+  const effort = host.querySelector<HTMLSelectElement>('[aria-label="Effort 快选"]')!;
+  effort.value = "minimal";
+  effort.dispatchEvent(new window.Event("change", { bubbles: true }));
+  button("用量与价格").click();
+  assert.equal(host.querySelector<HTMLInputElement>('[aria-label="输入单价"]')!.value, "1");
+  button("模型连接").click();
+  assert.equal(host.querySelector("#pl-model-id"), id);
+  button("保存配置").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const saved = JSON.parse(prefs.get("extensions.paperlens.config.v1")!).profiles[0];
+  assert.equal(saved.baseURL, mockURL);
+  assert.equal(saved.model, "demo-v2");
+  assert.equal(saved.effort, "minimal");
+  assert.equal(saved.price.output, 2);
+  assert.doesNotMatch(JSON.stringify([...prefs]), /fake-/);
+  assert.equal(calls.length, 2);
   await sandbox.shutdown();
   assert.equal(registrations.size, 0);
   assert.equal(popup.children.length, 0);

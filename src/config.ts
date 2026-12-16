@@ -1,4 +1,5 @@
 import type { Profile } from "./ai/index";
+import { modelAddress, modelAddressHint } from "./modelAddress";
 
 export type Saved = Omit<Profile, "apiKey">;
 export type Task = "translate" | "chat" | "image";
@@ -15,22 +16,11 @@ export function problem(e: unknown) {
 }
 
 export function address(raw: string) {
-  const value = raw.trim();
-  const bad = new Notice("请填写 HTTPS 基础地址，不能含凭据、查询或片段。本机可用 HTTP。");
-  if (!/^https?:\/\/[^/]/i.test(value) || /[\\\s?#\x00-\x1f]/.test(value)) throw bad;
-  let url: URL;
   try {
-    url = new URL(value);
+    return modelAddress(raw);
   } catch {
-    throw bad;
+    throw new Notice(modelAddressHint);
   }
-  if (
-    url.username ||
-    url.password ||
-    (url.protocol !== "https:" && !/^(localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname))
-  )
-    throw bad;
-  return url.href.replace(/\/+$/, "");
 }
 
 export function settings(): Settings {
@@ -77,27 +67,36 @@ export function choose(task: Task, override?: string): Saved | undefined {
   return profiles.find((p) => p.id === (override || tasks[task])) ?? (override ? undefined : profiles[0]);
 }
 function login(id: string) {
-  return Services.logins.findLogins(host, null, realm(id))[0];
+  try {
+    return Services.logins.findLogins(host, null, realm(id))[0];
+  } catch {
+    // An inaccessible login store must not look like a profile without a key.
+    throw new Notice("无法读取 Zotero 本机登录管理器，请检查是否已解锁。");
+  }
 }
 export function hydrate(p: Saved): Profile {
-  const old = login(p.id);
   const baseURL = address(p.baseURL);
+  const old = login(p.id);
   return { ...p, baseURL, apiKey: old?.username === baseURL ? old.password : "" };
 }
 export async function saveProfile(p: Profile, tasks: Settings["tasks"]) {
   const baseURL = address(p.baseURL);
-  const old = login(p.id);
   if (!p.model.trim()) throw new Notice("请输入模型名。");
-  if (p.apiKey) {
-    const Login = new Components.Constructor(
-      "@mozilla.org/login-manager/loginInfo;1",
-      Components.interfaces.nsILoginInfo,
-      "init",
-    );
-    const entry = new Login(host, null, realm(p.id), baseURL, p.apiKey, "", "");
-    if (old) Services.logins.modifyLogin(old, entry);
-    else await Services.logins.addLoginAsync(entry);
-  } else if (old) Services.logins.removeLogin(old);
+  const old = login(p.id);
+  try {
+    if (p.apiKey) {
+      const Login = new Components.Constructor(
+        "@mozilla.org/login-manager/loginInfo;1",
+        Components.interfaces.nsILoginInfo,
+        "init",
+      );
+      const entry = new Login(host, null, realm(p.id), baseURL, p.apiKey, "", "");
+      if (old) Services.logins.modifyLogin(old, entry);
+      else await Services.logins.addLoginAsync(entry);
+    } else if (old) Services.logins.removeLogin(old);
+  } catch {
+    throw new Notice("无法更新 Zotero 本机登录管理器中的密钥，模型配置未保存。");
+  }
   const config = settings();
   const index = config.profiles.findIndex((row) => row.id === p.id);
   config.profiles[index < 0 ? config.profiles.length : index] = p;

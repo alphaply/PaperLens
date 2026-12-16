@@ -13,6 +13,24 @@ const clean = {
   prompts: [{ name: "翻译", text: "请翻译\n{{text}}" }], glossary: [{ source: "work", target: "功" }],
 };
 
+test("内网 HTTP 模型可同步和还原，WebDAV 密码仍不可发往这些地址", () => {
+  for (const baseURL of [
+    "http://10.23.0.8/v1", "http://172.31.255.255/v1", "http://192.168.20.21/custom",
+    "http://100.64.0.0:8123/v1", "http://100.127.255.255/v1",
+  ]) {
+    const local = { ...clean, profiles: [{ ...profile, baseURL: baseURL + "///", apiKey: "fake-key" }] };
+    const canonical = { ...clean, profiles: [{ ...profile, baseURL }] };
+    const wire = serializeSettings(local);
+    const snapshot = createSnapshot(local);
+    assert.doesNotMatch(wire + snapshot, /apiKey|fake-key/);
+    assert.deepEqual(parseSettings(wire), canonical);
+    assert.deepEqual(restoreSnapshot(snapshot), canonical);
+    assert.deepEqual(diffSettings(local, canonical), { changes: [], needsCredentials: [] });
+    assert.deepEqual(diffSettings(clean, canonical).needsCredentials, ["a"]);
+    assert.throws(() => createWebDAV({ baseURL, username: "fixture", password: "fake-password" }), { code: "address" });
+  }
+});
+
 test("empty task selections and effort from the host preserve model defaults", () => {
   const saved = {
     profiles: [{ ...profile, effort: "" }],
@@ -74,6 +92,7 @@ test("no credentials, redirects through path normalization, or untrusted schemes
     "https://example.org?", "https://example.org#", "https://example.org/%3Fkey=KEY",
     "https://host/%2e./x", "https://example.org\\@evil", "https://example.org/\n",
     "javascript:alert(1)", "file:///tmp/x", "data:text/plain,x", "http://localhost.evil", "http://example.org",
+    "http://100.128.0.0", "http://172.15.255.255", "http://100.64.0.1.test", "http://10.0.1",
   ]) {
     const settings = { ...clean, profiles: [{ ...profile, baseURL }] };
     assert.throws(() => serializeSettings(settings), { code: "address" });

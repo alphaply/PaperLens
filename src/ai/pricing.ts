@@ -15,7 +15,41 @@ function price(input: unknown, output: unknown, cached: unknown, source: string,
   };
 }
 
-type Model = { id: string; price?: Price };
+type Model = {
+  id: string;
+  price?: Price;
+  name?: string;
+  vision?: boolean;
+  tools?: boolean;
+  efforts?: string[];
+};
+
+function describeModel(id: string, item: Dict): Model {
+  const model: Model = { id };
+  const name = typeof item.display_name === "string" && item.display_name.trim();
+  if (name) model.name = name;
+
+  const inputs = object(item.modalities) && item.modalities.input;
+  if (Array.isArray(inputs) && inputs.length && inputs.every(v => typeof v === "string" && v.trim())) {
+    model.vision = inputs.some(v => v.trim().toLowerCase() === "image");
+  }
+  if (typeof item.tool_call === "boolean") model.tools = item.tool_call;
+  else if (Array.isArray(item.supported_parameters) && item.supported_parameters.includes("tools")) {
+    model.tools = true;
+  }
+
+  // A generic "reasoning" parameter doesn't tell us which effort values work.
+  const efforts = new Set<string>();
+  for (const levels of [item.reasoning_levels, item.supported_reasoning_levels]) {
+    if (!Array.isArray(levels)) continue;
+    for (const level of levels) {
+      const value = object(level) ? level.effort : level;
+      if (typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value.trim())) efforts.add(value.trim());
+    }
+  }
+  if (efforts.size) model.efforts = [...efforts];
+  return model;
+}
 
 export async function listModels(p: Profile, signal?: AbortSignal): Promise<Model[]> {
   const base = endpoint(p.baseURL);
@@ -25,7 +59,7 @@ export async function listModels(p: Profile, signal?: AbortSignal): Promise<Mode
   const now = Date.now();
   for (const item of body.data) {
     if (!object(item) || typeof item.id !== "string" || !item.id.trim()) continue;
-    const m: Model = { id: item.id };
+    const m = describeModel(item.id, item);
     const rates = item.pricing;
     if (object(rates) && (rates.currency == null || rates.currency === "USD")) {
       const source = new URL(base).hostname + " /models · " + m.id;

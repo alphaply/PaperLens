@@ -1,5 +1,6 @@
 import type { Profile } from "../ai/types";
-import { safeAddress, SyncError } from "./errors";
+import { modelAddress } from "../modelAddress";
+import { SyncError } from "./errors";
 
 export const MAX_BYTES = 1024 * 1024;
 const tasks = ["translate", "chat", "image"] as const;
@@ -37,6 +38,15 @@ function text(value: unknown, limit: number, empty = false): string {
   return value;
 }
 
+function profileAddress(value: unknown): string {
+  const raw = text(value, 4096);
+  try {
+    return modelAddress(raw);
+  } catch {
+    throw new SyncError("address");
+  }
+}
+
 function list<T>(value: unknown, limit: number, convert: (item: unknown) => T): T[] {
   requireValid(Array.isArray(value) && value.length <= limit);
   return Array.from(value, convert);
@@ -55,7 +65,7 @@ function project(input: unknown, strict: boolean): SyncSettings {
       id !== "prototype" && !ids.has(id));
     ids.add(id);
     const profile: SyncProfile = {
-      id, name: text(p.name, 256), baseURL: safeAddress(text(p.baseURL, 4096)), model: text(p.model, 512),
+      id, name: text(p.name, 256), baseURL: profileAddress(p.baseURL), model: text(p.model, 512),
     };
     if (p.effort !== undefined) profile.effort = text(p.effort, 64, true);
     for (const flag of flags) {
