@@ -3,6 +3,9 @@ import { button, el, input } from "./ui";
 const tabs = [
   ["models", "模型连接"],
   ["tasks", "任务分配"],
+  ["reading", "阅读与历史"],
+  ["commands", "快捷指令"],
+  ["search", "联网搜索"],
   ["usage", "用量与价格"],
   ["dav", "WebDAV"],
 ] as const;
@@ -13,6 +16,10 @@ export function navigation(parent: HTMLElement, onSelect: (page: Pane) => void) 
   bar.setAttribute("role", "tablist");
   bar.setAttribute("aria-label", "纸镜设置");
   const panels = {} as Record<Pane, HTMLDivElement>;
+  const select = el(parent, "select", "", "pl-nav-picker");
+  select.setAttribute("aria-label", "设置分类");
+  for (const [key, title] of tabs) el(select, "option", title).value = key;
+  select.onchange = () => show(select.value as Pane);
   const buttons = tabs.map(([key, title], index) => {
     const tab = button(bar, title, () => show(key));
     tab.id = "pl-tab-" + key;
@@ -25,6 +32,8 @@ export function navigation(parent: HTMLElement, onSelect: (page: Pane) => void) 
     tab.onkeydown = (event) => {
       const target = {
         ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowUp: (index + tabs.length - 1) % tabs.length,
+        ArrowDown: (index + 1) % tabs.length,
         ArrowRight: (index + 1) % tabs.length,
         Home: 0,
         End: tabs.length - 1,
@@ -43,6 +52,7 @@ export function navigation(parent: HTMLElement, onSelect: (page: Pane) => void) 
       buttons[i].tabIndex = current ? 0 : -1;
       buttons[i].setAttribute("aria-selected", String(current));
     });
+    select.value = page;
     onSelect(page);
   }
   return { panels, show };

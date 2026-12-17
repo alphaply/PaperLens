@@ -1,7 +1,12 @@
 import { button, el, root } from "./ui";
 import type { Turn } from "./session";
 
+import { styleReader } from "./commands";
 const paths = {
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2",
+  chevron: "m6 9 6 6 6-6",
+  bolt: "M13 2 4 14h7l-1 8 10-13h-8z",
+  pin: "M8 3h8l-1 7 4 4H5l4-4zM12 14v7",
   more: "M4 12h.4m7.4 0h.4m7.4 0h.4",
   plus: "M5 12h14M12 5v14",
   lens: "M10 21H4V3h14v5M8 7h6M8 11h2M20 15.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0M19 19l3 3",
@@ -175,6 +180,7 @@ export function copyText(value: string, note: HTMLElement) {
 export function readingRoot(host: HTMLElement, cls: string) {
   const panel = root(host, "pl-reading " + cls);
   el(panel, "style", styles);
+  styleReader(panel);
   return panel;
 }
 const styles = `
@@ -206,7 +212,7 @@ const styles = `
 .pl-root.pl-reading .pl-meta:empty {display:none}
 .pl-root.pl-reading .pl-head {
  display:flex;align-items:center;gap:3px;padding:9px 10px;border-bottom:1px solid var(--line);
- background:linear-gradient(110deg,var(--wash),color-mix(in srgb,var(--lilac) 45%,var(--paper)));
+ background:var(--paper);
 }
 .pl-root.pl-reading .pl-head>svg {color:var(--blue);width:19px!important;height:19px!important}
 .pl-root.pl-reading .pl-head>strong {flex:1;margin-inline-start:4px;font-size:14px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -368,6 +374,104 @@ const styles = `
 .pl-root.pl-reading.pl-answer .pl-foot {padding:8px 14px;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pl-root.pl-reading .pl-foot .pl-meta {flex:1 1 120px}
 .pl-root.pl-reading .pl-foot button {padding:6px 9px!important;color:var(--blue)!important;background:var(--wash)!important}
+
+/* Shared reader surfaces. Keep the host's paper and text colours in both themes. */
+.pl-root.pl-reading {
+ --paper:var(--material-sidepane,Canvas);--ink:var(--fill-primary,CanvasText);
+ --blue:var(--accent-blue,var(--pl-accent-base,#2267ce));--quiet:var(--fill-secondary,color-mix(in srgb,var(--ink) 72%,var(--paper)));
+ --line:var(--color-border,color-mix(in srgb,var(--ink) 14%,var(--paper)));
+ --wash:color-mix(in srgb,var(--blue) 7%,var(--paper));
+ --soft:color-mix(in srgb,var(--ink) 4%,var(--paper));--pad:14px;
+}
+@media(prefers-color-scheme:dark){.pl-root.pl-reading{--pl-accent-base:#96bdff}}
+.pl-root.pl-reading.pl-compact{--pad:8px}
+.pl-root.pl-reading .pl-chat-header{grid-area:1/1}
+.pl-root.pl-reading .pl-tablist button{height:37px}
+.pl-root.pl-reading .pl-threads {display:flex;align-items:center;gap:4px;padding:3px 8px;border-bottom:1px solid var(--line)}
+.pl-root.pl-reading .pl-threads button:first-child{flex:1;justify-content:start;text-align:start;gap:8px}
+.pl-root.pl-reading .pl-threads button:first-child span{max-width:calc(100% - 49px);overflow:hidden;text-overflow:ellipsis;font-weight:550;color:var(--ink)}
+.pl-root.pl-reading .pl-threads button:first-child svg:last-child{width:13px!important}
+.pl-root.pl-reading .pl-tabs,.pl-root.pl-reading .pl-threads,.pl-root.pl-reading .pl-head{background:var(--paper)}
+.pl-root.pl-reading .pl-menu{border-radius:8px;max-width:calc(100% - 16px);box-shadow:0 4px 18px #101b3020}
+.pl-root.pl-reading :is(.pl-history,.pl-palette){inset-inline:8px;max-height:62cqh;padding:8px}
+.pl-root.pl-reading .pl-history {top:70px}
+.pl-root.pl-reading .pl-palette{top:auto;bottom:min(124px,34cqh)}
+.pl-root.pl-reading :is(.pl-history,.pl-palette) input{width:100%;padding:8px!important}
+.pl-root.pl-reading .pl-thread{border-bottom:1px solid var(--line);padding-block:5px}
+.pl-root.pl-reading .pl-thread>button:first-child{display:block;text-align:left;overflow:hidden;text-overflow:ellipsis;width:100%;padding:5px 7px!important;font-weight:600}
+.pl-root.pl-reading .pl-thread .pl-meta{margin-inline-end:auto}
+.pl-root.pl-reading .pl-history .pl-row{margin:0;gap:3px}
+.pl-root.pl-reading :is(.pl-history,.pl-palette,.pl-more-actions,.pl-message-actions,.pl-proof) button{padding:5px!important;font-size:12px;color:var(--quiet)!important}
+.pl-root.pl-reading .pl-palette>div button{display:flex;width:100%;gap:4px;justify-content:space-between;text-align:start;padding:7px 9px!important;white-space:normal}
+.pl-root.pl-reading .pl-palette button[aria-current=true]{color:var(--blue)!important;background:var(--wash)!important}
+.pl-root.pl-reading .pl-palette small{flex:none;opacity:.85}
+.pl-root.pl-reading .pl-palette>button{color:var(--blue)!important;border-top:1px solid var(--line)!important;width:100%;margin-top:6px!important}
+.pl-root.pl-reading .pl-kicker{font-size:11.5px;color:var(--quiet);margin:14px 4px 6px;font-variant-numeric:tabular-nums}
+.pl-root.pl-reading .pl-empty{padding:0;max-width:460px}
+.pl-root.pl-reading .pl-empty h3{font-size:16px;line-height:1.42;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.pl-root.pl-reading .pl-empty p{line-height:1.6;margin:8px 4px 16px}
+.pl-root.pl-reading .pl-empty .pl-prompt{padding:10px 6px!important;border-radius:6px;white-space:normal}
+.pl-root.pl-reading .pl-prompt>span:nth-child(2){overflow-wrap:anywhere}
+.pl-root.pl-reading .pl-prompt>span:first-child{background:var(--wash);border-radius:6px;flex:none;width:27px;height:27px}
+.pl-root.pl-reading .pl-empty :is(.pl-all-prompts,.pl-recent){display:block;width:100%;text-align:start;padding:7px!important;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.pl-root.pl-reading .pl-empty .pl-all-prompts{color:var(--blue)!important;padding:9px 6px!important;border-bottom:1px solid var(--line)!important;border-radius:0}
+.pl-root.pl-reading .pl-flow{padding:var(--pad);overflow-anchor:none;overflow-wrap:anywhere}
+.pl-root.pl-reading .pl-markdown,.pl-root.pl-reading .pl-pending>.pl-text,.pl-root.pl-reading .pl-study :is(p,li,blockquote),.pl-root.pl-reading.pl-answer .pl-result{font-size:var(--pl-body,14px);line-height:var(--pl-leading,1.65)}
+.pl-root.pl-reading .pl-markdown :is(h2,h3,h4,h5,h6){font-size:1.08em;line-height:1.45;margin:1em 0 .4em}
+.pl-root.pl-reading .pl-markdown h2{font-size:1.18em}
+.pl-root.pl-reading .pl-markdown table{font-size:.92em;width:100%}
+.pl-root.pl-reading .pl-markdown td,.pl-root.pl-reading .pl-markdown th{min-width:6.5em;vertical-align:top}
+.pl-root.pl-reading .pl-markdown pre{background:var(--soft)}
+.pl-root.pl-reading .pl-copy-code{display:block;position:sticky;left:0;color:var(--blue)!important;margin-bottom:6px!important}
+.pl-root.pl-reading .pl-user,.pl-root.pl-reading .pl-long-question{background:var(--soft);padding:10px 12px;border-radius:6px;line-height:1.55;font-size:var(--pl-body,14px);margin:0 0 10px}
+.pl-root.pl-reading .pl-user{max-height:35cqh;overflow:auto}
+.pl-root.pl-reading .pl-long-question .pl-user{margin:0;padding:8px 0}
+.pl-root.pl-reading article+article{padding-top:var(--pad);margin-top:var(--pad)}
+.pl-root.pl-reading .pl-message-actions{gap:2px;margin-top:8px;align-items:center}
+.pl-root.pl-reading .pl-message-actions>details{margin-left:auto;max-width:100%;font-variant-numeric:tabular-nums}
+.pl-root.pl-reading .pl-message-actions>details[open]{flex-basis:100%}
+.pl-root.pl-reading .pl-message-actions button.pl-icon{gap:4px;min-width:24px!important}
+.pl-root.pl-reading .pl-message-actions svg{width:14px!important;height:14px!important}
+.pl-root.pl-reading .pl-more-actions{display:flex;flex-wrap:wrap;gap:4px;padding:4px;background:var(--soft);border-radius:6px}
+.pl-root.pl-reading .pl-proof blockquote{margin:6px 0;padding-left:9px;border-left:2px solid var(--line);font-size:13px;user-select:text}
+.pl-root.pl-reading .pl-caution {color:var(--pl-amber);padding:3px 10px}
+.pl-root.pl-reading .pl-tail{grid-area:2/1;align-self:end;justify-self:center;z-index:2;padding:5px 12px!important;font-size:12px;border-radius:20px;background:var(--paper)!important;color:var(--blue)!important;border:1px solid var(--line)!important;margin:6px!important}
+.pl-root.pl-reading .pl-composer{box-shadow:none;border-radius:10px}
+.pl-root.pl-reading .pl-composer textarea{max-height:35cqh}
+.pl-root.pl-reading .pl-actions{flex-wrap:nowrap}
+.pl-root.pl-reading .pl-actions .pl-scope{min-width:0;width:96px}
+.pl-root.pl-reading .pl-actions button.pl-icon{padding-inline:4px!important}
+.pl-root.pl-reading .pl-bottom{max-height:min(58cqh,calc(100cqh - 90px))}
+.pl-root.pl-reading .pl-files{max-height:16cqh}
+.pl-root.pl-reading .pl-bottom .pl-meta{overflow-wrap:anywhere}
+.pl-root.pl-reading .pl-study-scroll>.pl-row{flex-wrap:wrap}
+.pl-root.pl-reading .pl-study-scroll{padding-inline:var(--pad)}
+.pl-root.pl-reading .pl-results>.pl-row{margin-bottom:8px}
+.pl-root.pl-reading .pl-results>.pl-row>.pl-meta{flex-basis:100%}
+.pl-root.pl-reading .pl-study-actions{background:var(--paper)}
+.pl-root.pl-reading .pl-study .pl-section>summary{font-size:var(--pl-body,14px)}
+.pl-root.pl-reading.pl-floating{border-radius:10px;box-shadow:0 5px 24px #131c3024;resize:both;min-width:min(280px,94vw);max-width:96vw}
+.pl-root.pl-reading.pl-floating .pl-head{padding:6px 10px;cursor:move}
+.pl-root.pl-reading .pl-original{white-space:pre-wrap;user-select:text;overflow:auto;max-height:24vh;overflow-wrap:anywhere;padding:12px 16px;background:var(--soft);border-bottom:1px solid var(--line);font-size:var(--pl-body,14px);line-height:var(--pl-leading)}
+.pl-root.pl-reading.pl-compact .pl-markdown :is(p,blockquote,pre,ol,ul){margin:4px 0}
+.pl-root.pl-reading.pl-compact .pl-empty .pl-prompt{padding:5px!important}
+.pl-root.pl-reading.pl-compact .pl-user{padding:6px 8px}
+@container plchat (max-width:340px){
+ .pl-root.pl-reading .pl-message-actions button:has(span) svg{display:none}
+ .pl-root.pl-reading .pl-message-actions button{font-size:11.5px}
+ .pl-root.pl-reading .pl-actions .pl-scope{width:86px}
+ .pl-root.pl-reading .pl-head{font-size:12px}
+}
+@container plchat (min-width:415px) and (max-width:490px){
+ .pl-root.pl-reading .pl-composer{display:block}
+}
+@container plchat (max-height:430px){
+ .pl-root.pl-reading .pl-threads{padding:0 6px}
+ .pl-root.pl-reading .pl-tablist button{height:30px}
+ .pl-root.pl-reading .pl-actions button.pl-icon{min-height:24px!important}
+ .pl-root.pl-reading .pl-composer textarea{min-height:32px!important}
+}
+
 @container plchat (max-width:300px){
  .pl-root.pl-reading .pl-flow {padding:11px 9px}
  .pl-root.pl-reading .pl-bottom {padding:3px 6px 7px}

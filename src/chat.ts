@@ -1,4 +1,17 @@
-import { choose, hydrate, listeners, Notice, openSettings, problem, settings } from "./config";
+import { commands, expandPrompt, styleReader } from "./commands";
+import { caption } from "./history";
+import { threadPicker, messageActions, conversationNote } from "./threadView";
+import { openPDF } from "./pdf";
+import {
+  choose,
+  hydrate,
+  listeners,
+  Notice,
+  openSettings,
+  openCommandSettings,
+  problem,
+  settings,
+} from "./config";
 import { currentPage, documentGuard, pageName, preview, type ImagePart } from "./pdf";
 import { prepareReading, reset, type Session, type Turn } from "./session";
 import type { Runtime } from "./runtime";
@@ -11,6 +24,7 @@ import { button, el, imeGuard, input, option, row, status } from "./ui";
 import { studyView } from "./studyView";
 export type ReadingTab = "chat" | "outline" | "notes";
 export function changed(state: Session, delta?: string) {
+  if (!delta && !state.active) state.book?.mark();
   for (const notify of state.observers) {
     try {
       notify(delta);
@@ -34,7 +48,9 @@ export function mountChat(
   const panel = readingRoot(host, "pl-chat");
   const lifetime = runtime.controller();
   let owned: AbortController | undefined;
-  const top = el(panel, "div", "", "pl-tabs");
+  const book = state.book!;
+  const header = el(panel, "div", "", "pl-chat-header");
+  const top = el(header, "div", "", "pl-tabs");
   const tabs = el(top, "div", "", "pl-tablist");
   tabs.setAttribute("role", "tablist");
   const tabButtons = (["chat", "outline", "notes"] as const).map((mode, i) => {
@@ -54,13 +70,27 @@ export function mountChat(
     "清空对话",
     () => {
       if (state.active) return;
-      if (!doc.defaultView?.confirm("清空此附件的对话、选文、图片和草稿？此操作无法撤销。")) return;
+      if (!doc.defaultView?.confirm("清空当前会话的对话、选文、图片和草稿？此操作无法撤销。")) return;
       reset(state);
       context.close();
       changed(state);
       if (!bottom.hidden) area.focus();
     },
     "清空对话",
+  );
+  const saveAll = action(
+    menu,
+    "summary",
+    "保存完整会话",
+    () => conversationNote(doc, attachment, state.turns),
+    "保存完整会话",
+  );
+  const exportAll = action(
+    menu,
+    "page",
+    "导出 Markdown",
+    () => conversationNote(doc, attachment, state.turns, true),
+    "导出 Markdown",
   );
   action(menu, "settings", "模型与搜索设置", openSettings, "模型与搜索设置");
   if (expand) {
@@ -69,7 +99,45 @@ export function mountChat(
     });
   }
   if (close) action(top, "close", "关闭纸镜", close);
+  const threads = el(header, "div", "", "pl-threads");
+  const history = el(panel, "div", "", "pl-menu pl-history");
+  history.hidden = true;
+  const title = action(threads, "history", "会话历史", () => {
+    if (history.hidden) updatePicker();
+    toggle(history, title);
+    if (!history.hidden) history.querySelector("input")?.focus();
+  });
+  const captionEl = el(title, "span");
+  icon(title, "chevron");
+  const fresh = action(threads, "plus", "新建会话", () => {
+    book.open();
+    area.focus();
+  });
+  const updatePicker = threadPicker(history, state, () => {
+    hideMenus();
+    area.focus();
+  });
+  const warning = el(header, "div", "", "pl-meta pl-caution");
   const flow = el(panel, "div", "", "pl-flow");
+  const tail = button(
+    panel,
+    "↓ 回到最新回答",
+    () => {
+      flow.scrollTop = flow.scrollHeight;
+      tail.hidden = true;
+    },
+    "pl-tail",
+  );
+  tail.hidden = true;
+  const offsets = new Map<string, number>();
+  let showing = state.id;
+  flow.onscroll = () => {
+    if (!flow.hidden) {
+      if (showing) offsets.set(showing, flow.scrollTop);
+      tail.hidden = follow() || !state.turns.length;
+    }
+  };
+
   flow.setAttribute("role", "log");
   flow.tabIndex = 0;
   const bottom = el(panel, "div", "", "pl-bottom");
@@ -78,7 +146,7 @@ export function mountChat(
   const composer = el(bottom, "div", "", "pl-composer");
   const attachments = el(composer, "div", "", "pl-files");
   const area = el(composer, "textarea");
-  area.placeholder = "输入问题，Shift + Enter 换行";
+  area.placeholder = "输入问题，或输入 / 使用快捷指令";
   area.setAttribute("aria-label", "向纸镜提问");
   area.rows = 2;
   const actions = el(composer, "div", "", "pl-actions");
@@ -86,9 +154,104 @@ export function mountChat(
   files.hidden = true;
   const add = action(actions, "plus", "添加材料", () => toggle(files, add));
   add.setAttribute("aria-expanded", "false");
+  const palette = el(panel, "div", "", "pl-menu pl-palette");
+  palette.hidden = true;
+  const shortcut = action(actions, "bolt", "快捷指令", () => {
+    if (palette.hidden) {
+      hideMenus();
+      context.close();
+      slash = undefined;
+      palette.hidden = false;
+      shortcut.setAttribute("aria-expanded", "true");
+      filter.value = "";
+      filter.hidden = false;
+      drawCommands("");
+      filter.focus();
+    } else hideMenus();
+  });
+  const filter = input(palette, "搜索快捷指令");
+  const choices = el(palette, "div");
+  button(palette, "管理快捷指令", () => {
+    hideMenus();
+    openCommandSettings();
+  });
+  let slash: { start: number; end: number } | undefined;
+  let pointer = 0;
+  filter.oninput = () => drawCommands(filter.value);
+  imeGuard(filter, (e) => pickKey(e));
+  function pickKey(e: KeyboardEvent) {
+    if (palette.hidden || !["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(e.key)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const rows = Array.from(choices.querySelectorAll("button"));
+    if (e.key === "Escape") {
+      hideMenus();
+      area.focus();
+    } else if (e.key === "Enter") rows[pointer]?.click();
+    else if (rows.length) {
+      rows[pointer]?.removeAttribute("aria-current");
+      pointer = (pointer + (e.key === "ArrowUp" ? -1 : 1) + rows.length) % rows.length;
+      rows[pointer].setAttribute("aria-current", "true");
+      rows[pointer].scrollIntoView?.({ block: "nearest" });
+    }
+    return true;
+  }
+  function insert(text: string) {
+    const at = area.selectionStart ?? state.draft.length;
+    state.draft = state.generatedDraft = state.draft.slice(0, at) + text + state.draft.slice(at);
+    state.search = undefined;
+    changed(state, "draft");
+    area.focus();
+    area.setSelectionRange?.(at + text.length, at + text.length);
+  }
+  function execute(cmd: ReturnType<typeof commands>[number]) {
+    if (state.active || book.loading) return;
+    let page = "";
+    try {
+      page = String(openPDF(reader).pageIndex + 1);
+    } catch {}
+    try {
+      const text = expandPrompt(cmd.text, {
+        selection: state.selection?.text || "",
+        title: parent?.getField("title") || "",
+        page,
+        language: "简体中文",
+      });
+      const range = slash;
+      hideMenus();
+      if (range) {
+        state.draft = state.draft.slice(0, range.start) + state.draft.slice(range.end);
+        changed(state, "draft");
+        area.setSelectionRange?.(range.start, range.start);
+      }
+      if (!cmd.builtin || !profile()) {
+        insert(text);
+        if (!profile()) note.textContent = "请先配置模型。";
+        return;
+      }
+      void submit({ quick: text, current: cmd.name === "解读当前页" });
+    } catch (e) {
+      hideMenus();
+      note.textContent = problem(e);
+    }
+  }
+  function drawCommands(q: string) {
+    choices.replaceChildren();
+    pointer = 0;
+    const query = q.trim().toLowerCase();
+    for (const cmd of commands().filter((c) => (c.name + " " + c.text).toLowerCase().includes(query))) {
+      const choice = button(choices, "", () => execute(cmd));
+      el(choice, "span", (cmd.star ? "★ " : "") + cmd.name);
+      el(choice, "small", cmd.builtin ? "发送" : "填入");
+      choice.title = cmd.text;
+    }
+    if (!choices.children.length) el(choices, "p", "未找到指令", "pl-meta");
+    choices.querySelector("button")?.setAttribute("aria-current", "true");
+  }
   function hideMenus() {
-    files.hidden = menu.hidden = true;
-    for (const b of [add, more]) b.setAttribute("aria-expanded", "false");
+    slash = undefined;
+    palette.hidden = history.hidden = files.hidden = menu.hidden = true;
+    for (const b of [add, more, title, shortcut]) b.setAttribute("aria-expanded", "false");
   }
   function toggle(box: HTMLElement, b: HTMLElement) {
     const open = box.hidden;
@@ -99,10 +262,11 @@ export function mountChat(
     if (open) box.querySelector("button")?.focus();
   }
   function outside(e: Event) {
-    if (files.hidden && menu.hidden) return;
+    if (files.hidden && menu.hidden && history.hidden && palette.hidden) return;
+    if (!palette.hidden && e.target === area && slash) return;
     if (
       !panel.contains(e.target as Node) ||
-      ![more, add, menu, files].some((b) => b.contains(e.target as Node))
+      ![more, add, menu, files, title, history, shortcut, palette].some((b) => b.contains(e.target as Node))
     )
       hideMenus();
   }
@@ -110,8 +274,8 @@ export function mountChat(
   doc.addEventListener("focusin", outside, true);
   menu.onclick = files.onclick = hideMenus;
   panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && (!files.hidden || !menu.hidden)) {
-      (files.hidden ? more : add).focus();
+    if (e.key === "Escape" && (!files.hidden || !menu.hidden || !history.hidden || !palette.hidden)) {
+      (!palette.hidden ? shortcut : !history.hidden ? title : files.hidden ? more : add).focus();
       hideMenus();
       e.stopPropagation();
     }
@@ -174,11 +338,15 @@ export function mountChat(
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
     }
-    flow.hidden = bottom.hidden = mode !== "chat";
+    threads.hidden = warning.hidden = flow.hidden = bottom.hidden = mode !== "chat";
+    if (mode !== "chat") tail.hidden = true;
+    clear.hidden = saveAll.hidden = exportAll.hidden = mode !== "chat";
     outline.root.hidden = mode !== "outline";
     notes.root.hidden = mode !== "notes";
-    if (mode === "chat") resize();
-    else (mode === "outline" ? outline : notes).refresh();
+    if (mode === "chat") {
+      resize();
+      tail.hidden = follow() || !state.turns.length;
+    } else (mode === "outline" ? outline : notes).refresh();
     onMode?.();
   }
   tabs.onkeydown = (e) => {
@@ -189,7 +357,6 @@ export function mountChat(
     next.click();
     next.focus();
   };
-  show("chat");
   const resizeObserver = doc.defaultView?.ResizeObserver
     ? new doc.defaultView.ResizeObserver(() => {
         if (!bottom.hidden) resize();
@@ -198,7 +365,11 @@ export function mountChat(
   resizeObserver?.observe(panel);
   function resize() {
     area.style.height = "auto";
-    area.style.height = Math.min(130, Math.max(40, (area.scrollHeight || 0) + 2)) + "px";
+    area.style.height =
+      Math.min(
+        Math.max(45, (panel.clientHeight || 500) * 0.35 - 80),
+        Math.max(40, (area.scrollHeight || 0) + 2),
+      ) + "px";
   }
   function updateQuery() {
     query.textContent = state.search
@@ -215,10 +386,22 @@ export function mountChat(
   area.oninput = () => {
     if (state.active) return;
     state.draft = area.value;
-    state.generatedDraft = undefined;
+    if (state.generatedDraft) state.generatedDraft = state.draft.trim() || undefined;
     changed(state, "draft");
+    const end = area.selectionStart ?? area.value.length;
+    const match = area.value.slice(0, end).match(/(?:^|\n)\/([^\s/]{0,40})$/);
+    if (match) {
+      hideMenus();
+      context.close();
+      slash = { start: end - match[1].length - 1, end };
+      palette.hidden = false;
+      filter.hidden = true;
+      shortcut.setAttribute("aria-expanded", "true");
+      drawCommands(match[1]);
+    } else if (!palette.hidden) hideMenus();
   };
   imeGuard(area, (e) => {
+    if (pickKey(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -247,42 +430,67 @@ export function mountChat(
   const follow = () => flow.scrollHeight - flow.scrollTop - flow.clientHeight < 44;
   function empty() {
     const box = el(flow, "div", "", "pl-empty");
-    el(box, "h3", "一起读这篇文献");
-    el(box, "p", "划选一段原文，或从下方问题开始。");
-    for (const [key, title, text] of [
-      ["summary", "总结本文", "请总结本文的研究问题、方法和主要结论，标出依据页码。"],
-      ["page", "解读当前页", "请解读当前页的核心观点、术语和图表。"],
-      ["chart", "提炼关键数据", "请提炼关键数据、单位、样本量和主要结果，用表格列出并标注页码。"],
-      ["limits", "分析研究局限", "请分析研究局限，区分作者原述与推断。"],
-    ] as const) {
-      const b = button(
-        box,
-        "",
-        () => {
-          if (state.active) return;
-          if (state.draft.trim() || state.search || state.autoRead === false || !profile()) {
-            if (!state.draft.trim() && !state.search) {
-              state.draft = state.generatedDraft = text;
-              changed(state, "draft");
-            } else note.textContent = "已保留当前草稿，请手动输入问题或关闭联网。";
-            area.focus();
-            return;
-          }
-          state.draft = state.generatedDraft = text;
-          changed(state, "draft");
-          void submit();
-        },
-        "pl-prompt",
-      );
-      b.disabled = !!state.active;
-      icon(el(b, "span"), key);
-      el(b, "span", title);
-      icon(b, "arrow");
+    if (book.loading) {
+      el(box, "p", "正在载入本机历史…");
+      return;
     }
+    let meta = "PDF 阅读";
+    try {
+      const pdf = openPDF(reader);
+      meta = "第 " + (pdf.pageIndex + 1) + " 页 / 共 " + pdf.count + " 页";
+    } catch {}
+    el(box, "div", meta, "pl-kicker");
+    const heading = el(
+      box,
+      "h3",
+      parent?.getField("title") || attachment.attachmentFilename || "一起读这篇文献",
+    );
+    heading.title = heading.textContent || "";
+    el(
+      box,
+      "p",
+      state.selection
+        ? "已添加选文，可直接追问。"
+        : state.images.length
+          ? "已附图片，可询问图表。"
+          : "选中一段原文，或从下方问题开始。",
+    );
+    const all = commands();
+    for (const cmd of all.slice(0, 4)) {
+      const b = button(box, "", () => execute(cmd), "pl-prompt");
+      b.disabled = !!state.active;
+      icon(
+        el(b, "span"),
+        cmd.name === "提炼关键数据"
+          ? "chart"
+          : cmd.name === "解读当前页"
+            ? "page"
+            : cmd.name === "分析研究局限"
+              ? "limits"
+              : "summary",
+      );
+      el(b, "span", cmd.name);
+      icon(b, cmd.builtin ? "arrow" : "plus");
+      b.title = cmd.text;
+    }
+    button(box, "全部指令 · " + all.length, () => shortcut.click(), "pl-all-prompts");
+    const recent = book
+      .list()
+      .filter((s) => s !== state && !s.temporary && s.turns.length)
+      .slice(0, 3);
+    if (recent.length) el(box, "div", "最近会话", "pl-kicker");
+    for (const s of recent) button(box, caption(s), () => book.open(s), "pl-recent");
     if (!profile()) action(box, "settings", "配置模型", openSettings, "配置模型");
   }
+  function invalidate() {
+    flow.replaceChildren();
+    partial = undefined;
+  }
   const cache = new WeakMap<Turn, HTMLElement>();
+  let rendered: Turn[] = [];
   function renderFlow() {
+    if (rendered.some((v, i) => v !== state.turns[i])) invalidate();
+    rendered = state.turns.slice();
     const stick = follow(),
       offset = flow.scrollTop;
     partial = undefined;
@@ -297,7 +505,24 @@ export function mountChat(
       if (cached?.parentNode === flow) continue;
       flow.querySelector(".pl-pending")?.remove();
       const article = el(flow, "article");
-      el(article, "div", turn.displayQuestion ?? turn.question, "pl-user");
+      if (turn.withImages) el(article, "div", "本轮含图 · 图片仅随原请求发送", "pl-meta");
+      const question = turn.displayQuestion ?? turn.question;
+      if (question.length > 320) {
+        const fold = el(article, "details", "", "pl-long-question");
+        el(fold, "summary", (turn.input || question).slice(0, 80) + " · 展开材料");
+        el(fold, "div", question, "pl-user");
+      } else el(article, "div", question, "pl-user");
+      if (turn.modelName)
+        el(
+          article,
+          "div",
+          turn.modelName +
+            (turn.at
+              ? " · " + new Date(turn.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+              : ""),
+          "pl-meta",
+        );
+
       if (turn.displayQuestion) el(article, "div", "输入过长，已截短发送。", "pl-meta");
       if (turn.reading) el(article, "div", turn.reading, "pl-meta pl-reading-status");
       for (const tool of turn.tools)
@@ -342,15 +567,60 @@ export function mountChat(
           "pl-source",
         );
       const foot = row(article);
-      if (turn.answer) action(foot, "copy", "复制回答", () => copyText(turn.answer, note));
+      if (turn.done || turn.failure) {
+        const edit = () => {
+          const idx = state.turns.indexOf(turn);
+          book.fork(idx);
+          state.draft = state.generatedDraft = turn.input ?? turn.question;
+          state.selection = turn.selected;
+          state.notice = turn.withImages
+            ? "原图片未保存，请重新添加后发送。"
+            : "已在分支中编辑，原会话保留。";
+          changed(state);
+          area.focus();
+        };
+        messageActions({
+          article,
+          response,
+          foot,
+          turn,
+          item: attachment,
+          reader,
+          state,
+          note,
+          signal: lifetime.signal,
+          current,
+          insert,
+          invalidate,
+          edit,
+          retry: () => {
+            if (turn.withImages || turn.web?.length) {
+              edit();
+              state.notice = turn.withImages ? "请重新添加图片后发送。" : "重新编辑问题并按需开启联网。";
+              changed(state);
+              return;
+            }
+            const idx = state.turns.indexOf(turn);
+            if (idx !== state.turns.length - 1) book.fork(idx + 1);
+            void submit({ retry: state.turns.at(-1)! });
+          },
+        });
+      }
       if (turn.rounds.length) {
         const usage = el(foot, "details");
-        el(usage, "summary", "用量与费用");
+        const summary = sum(turn.rounds);
+        const fee =
+          summary.costUSD === null
+            ? "价格未知"
+            : (summary.estimated ? "估 " : "") + "$" + Number(summary.costUSD.toPrecision(3));
+        const label = el(usage, "summary", "↑" + summary.input + " ↓" + summary.output + " · " + fee);
+        label.title = "用量与费用";
         el(usage, "div", describe(sum(turn.rounds)), "pl-meta");
         if (turn.rounds.length > 1) for (const u of turn.rounds) el(usage, "div", describe(u), "pl-meta");
       }
     }
     flow.scrollTop = stick ? flow.scrollHeight : offset;
+    tail.hidden = flow.hidden || follow();
   }
   function render(delta?: string) {
     if (delta === "draft") {
@@ -374,8 +644,25 @@ export function mountChat(
       return;
     }
     const busy = !!state.active;
-    for (const b of [clear, model, page, crop, web, auto, add]) b.disabled = busy;
-    area.readOnly = busy;
+    const switched = showing !== state.id;
+    if (switched) {
+      if (showing && !flow.hidden) offsets.set(showing, flow.scrollTop);
+      showing = state.id;
+      invalidate();
+      context.close();
+      hideMenus();
+    }
+    styleReader(panel);
+    captionEl.textContent = (state.temporary ? "临时 · " : "") + caption(state);
+    title.title = "会话历史 · " + caption(state);
+    warning.textContent =
+      book.fault ||
+      (book.stale ? "附件已变化，历史页码可能失效。" : state.temporary ? "临时会话 · 不写入本机历史" : "");
+    warning.hidden = currentMode !== "chat" || !warning.textContent;
+    saveAll.disabled = exportAll.disabled = busy || !state.turns.some((t) => t.done);
+    for (const b of [clear, model, page, crop, web, auto, add, title, fresh, shortcut, send])
+      b.disabled = busy || book.loading;
+    area.readOnly = busy || book.loading;
     send.hidden = busy;
     stop.hidden = !busy;
     note.textContent = state.notice || "";
@@ -435,6 +722,11 @@ export function mountChat(
         image,
       );
     renderFlow();
+    if (switched) {
+      flow.scrollTop = offsets.get(showing!) ?? flow.scrollHeight;
+      tail.hidden = flow.hidden || follow();
+    }
+    if (!state.turns.length) tail.hidden = true;
     if (busy) bottom.scrollTop = bottom.scrollHeight;
   }
   async function capture(region: boolean) {
@@ -471,28 +763,55 @@ export function mountChat(
       changed(state);
     }
   }
-  async function submit() {
-    if (state.active || !(state.draft.trim() || state.selection || state.images.length)) return;
+  async function submit(options: { quick?: string; current?: boolean; retry?: Turn } = {}) {
+    const { retry } = options;
+    if (
+      book.loading ||
+      state.active ||
+      !(options.quick || retry || state.draft.trim() || state.selection || state.images.length)
+    )
+      return;
     if (!current()) {
       note.textContent = "当前附件已切换，请重新打开对话。";
       return;
     }
-    const selected = profile();
+    const sendingProfile = () => (retry || options.current ? choose("chat", state.model) : profile());
+    const selected = sendingProfile();
     if (!selected) {
       note.textContent = "请先在设置中选择模型。";
       return;
     }
-    if (state.images.length && selected.vision === false) {
+    if (!retry && !options.current && state.images.length && selected.vision === false) {
       note.textContent = "该模型已关闭图片，请切换模型或移除图片。";
       return;
     }
     if (state.endpoint && state.endpoint !== selected.baseURL) {
-      note.textContent = "服务地址已变更，请先清空对话，避免转发旧会话。";
+      note.textContent = "服务地址已变更，点会话栏的 ＋ 新建会话。原对话会保留。";
       return;
     }
-    const enabled = state.autoRead !== false;
-    const requested = state.search;
-    const question = state.draft.trim();
+    const snapshot: Session = { ...state };
+    if (options.quick) snapshot.draft = options.quick;
+    if (options.current) {
+      if (state.autoRead === false) {
+        note.textContent = "已关闭自动阅读，请先选择「仅本页」。";
+        return;
+      }
+      snapshot.onlyCurrent = true;
+      snapshot.images = [];
+      snapshot.selection = undefined;
+      snapshot.turns = [];
+    }
+    if (retry) {
+      snapshot.draft = retry.input ?? retry.question;
+      snapshot.selection = retry.selected;
+      snapshot.images = [];
+      snapshot.onlyCurrent = retry.currentOnly;
+      snapshot.turns = state.turns.slice(0, -1);
+    }
+    const enabled = snapshot.autoRead !== false;
+    const requested = retry || options.quick ? undefined : state.search;
+    const question = snapshot.draft.trim();
+    hideMenus();
     const c = (owned = state.active = runtime.controller());
     let turn: Turn | undefined;
     try {
@@ -502,7 +821,7 @@ export function mountChat(
       const validate = () => {
         if (c.signal.aborted || !current()) throw new Notice("附件已切换或操作已取消。");
         verify?.();
-        if (JSON.stringify(profile()) !== JSON.stringify(selected))
+        if (JSON.stringify(sendingProfile()) !== JSON.stringify(selected))
           throw new Notice("模型或服务已变化，请核对后重试。");
       };
       if (state.effort?.trim()) p.effort = state.effort;
@@ -510,8 +829,7 @@ export function mountChat(
       changed(state);
       let results;
       if (requested) {
-        if (!question || state.generatedDraft === question)
-          throw new Notice("联网仅发送手填问题，请先输入或关闭联网。");
+        if (!question || state.generatedDraft) throw new Notice("联网仅发送手填问题，请先输入或关闭联网。");
         if (searchProvider() !== requested) throw new Notice("搜索服务已变化，请关闭联网并重新选择。");
         try {
           results = await searchWeb(question, c.signal);
@@ -522,18 +840,27 @@ export function mountChat(
       }
       state.notice = enabled ? "正在本机读取 PDF…" : "正在整理上下文…";
       changed(state);
-      const prepared = await prepareReading(state, reader, p, c.signal, { autoRead: enabled, web: results });
+      const prepared = await prepareReading(snapshot, reader, p, c.signal, {
+        autoRead: enabled,
+        web: results,
+      });
+      if (options.current && !prepared.turn.sources.length)
+        throw new Notice("未读到当前页，请尝试添加页图。");
       validate();
       turn = prepared.turn;
       const activeTurn = turn;
       state.endpoint = p.baseURL;
       state.turns.push(turn);
       context.close();
-      state.draft = "";
-      state.generatedDraft = undefined;
-      state.images = [];
-      state.selection = undefined;
-      state.search = undefined;
+      if (!options.quick && !retry) {
+        state.draft = "";
+        state.generatedDraft = undefined;
+      }
+      if (!options.current && !retry && !(options.quick && state.draft.trim())) {
+        state.images = [];
+        state.selection = undefined;
+      }
+      if (!options.quick && !retry) state.search = undefined;
       state.notice = "正在回答…";
       changed(state);
       flow.scrollTop = flow.scrollHeight;
@@ -562,6 +889,12 @@ export function mountChat(
       if (!valid()) throw new Notice("已停止。");
       turn.answer = result.text;
       turn.done = true;
+      if (retry) {
+        const { alternatives, ...old } = retry;
+        if (old.done) turn.alternatives = [...(alternatives ?? []), old];
+        state.turns.splice(state.turns.indexOf(retry), 1);
+        invalidate();
+      }
       state.notice = "";
     } catch (e) {
       if (turn) {
@@ -578,6 +911,7 @@ export function mountChat(
   doc.defaultView?.addEventListener("unload", unload, { once: true });
   listeners.add(render);
   state.observers.add(render);
+  show("chat");
   render();
   return Object.assign(
     () => {

@@ -2,7 +2,11 @@
 declare const Zotero: any;
 declare const Services: any;
 declare const Components: any;
+declare const ChromeUtils: { importESModule(url: string): any };
 declare const IOUtils: {
+  writeUTF8(path: string, content: string, options?: { tmpPath: string }): Promise<unknown>;
+  getChildren?(path: string): Promise<string[]>;
+  remove?(path: string, options?: { ignoreAbsent: boolean }): Promise<void>;
   stat?(path: string): Promise<{ size: number; lastModified: number }>;
   exists(path: string): Promise<boolean>;
   readJSON(path: string): Promise<unknown>;
@@ -49,5 +53,5 @@ interface ReaderHost {
   _isReadOnly?(): boolean;
   _internalReader: any;
   _iframeWindow: Window;
-  navigate(to: { pageIndex: number }): Promise<void>;
+  navigate(to: { pageIndex: number; position?: { pageIndex: number; rects: number[][] } }): Promise<void>;
 }

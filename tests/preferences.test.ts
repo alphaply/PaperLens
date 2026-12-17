@@ -75,6 +75,33 @@ function mount(t: TestContext) {
   return { get, click, edit, runtime, saved: () => config, window };
 }
 
+test("自定义指令的新增、编辑、排序和模型保存保持内容一致", (t) => {
+  const { get, click, edit, saved } = mount(t);
+  click("快捷指令");
+  const name = '#pl-panel-commands [aria-label="指令名称"]';
+  const content = "#pl-panel-commands textarea";
+  edit(name, "核实");
+  edit(content, "检查 {{title}}\n给出理由");
+  click("新增指令");
+  assert.equal(saved().prompts?.[0].name, "核实");
+  edit(name, "另一个");
+  edit(content, "使用 {{unknown}}");
+  click("新增指令");
+  assert.match(get("#pl-panel-commands [role=status]").textContent!, /不支持/);
+  edit(content, "查看 {{page}}");
+  click("新增指令");
+  click("下移");
+  assert.deepEqual(
+    saved().prompts?.map((p) => p.name),
+    ["另一个", "核实"],
+  );
+  click("编辑");
+  edit(name, "修改");
+  click("保存修改");
+  assert.equal(saved().prompts?.[0].name, "修改");
+  assert.equal(saved().profiles.length, 2);
+});
+
 test("联网搜索保留模型草稿，使用原生密码框，获取窗口并允许手动覆盖", async (t) => {
   const { runtime, click, get, edit, saved } = mount(t);
   assert.equal(get("#pl-api-key").type, "password");

@@ -97,6 +97,16 @@ const styles = `
 .pl-root.pl-overlay {position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;background:rgb(0 0 0 / .32)}
 .pl-root .pl-box {background:Canvas;color:CanvasText; width:min(680px,90vw);padding:16px;border-radius:8px;
  max-height:90vh;overflow:auto;box-sizing:border-box;box-shadow:0 5px 20px rgb(0 0 0 / .2)}
+.pl-root .pl-expanded {overflow-wrap:anywhere;user-select:text;font:15px/1.75 system-ui,sans-serif}
+.pl-root .pl-expanded :is(pre,.pl-table){overflow:auto}
+.pl-root .pl-expanded table{border-collapse:collapse}
+.pl-root .pl-expanded :is(th,td){padding:6px;border:1px solid var(--pl-border);min-width:6em}
+.pl-root .pl-notebook {display:grid;gap:12px}
+.pl-root .pl-notebook textarea {height:44vh;max-height:54vh;resize:vertical;line-height:1.65;padding:10px;user-select:text}
+.pl-root .pl-notebook>input {width:100%;font-size:14px;padding:8px;user-select:text}
+.pl-root .pl-notebook .pl-row{justify-content:flex-end}
+.pl-root .pl-notebook .pl-row button:first-child{margin-right:auto}
+.pl-root .pl-notebook input[type=checkbox]{min-height:0;vertical-align:middle}
 .pl-root .pl-form {display:grid;grid-template-columns:minmax(76px,auto) minmax(0,1fr);gap:8px;align-items:center;margin-block:12px}
 .pl-root details {margin-block:8px;border-top:1px solid var(--pl-border);padding:8px 0}
 .pl-root summary {cursor:pointer;font-weight:600}

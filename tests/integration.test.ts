@@ -177,7 +177,7 @@ test("bundled bootstrap registers, renders, streams over stubbed fetch, cleans u
     Array.from(host.querySelectorAll("button")).find((b) => b.textContent === label)!;
   assert.deepEqual(
     Array.from(host.querySelectorAll("[role=tab]"), (tab) => tab.textContent),
-    ["模型连接", "任务分配", "用量与价格", "WebDAV"],
+    ["模型连接", "任务分配", "阅读与历史", "快捷指令", "联网搜索", "用量与价格", "WebDAV"],
   );
   assert.ok(dav.hidden);
   button("WebDAV").click();

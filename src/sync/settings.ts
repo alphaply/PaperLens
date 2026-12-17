@@ -101,7 +101,9 @@ function project(input: unknown, strict: boolean): SyncSettings {
   if (data.targetLanguage !== undefined) result.targetLanguage = text(data.targetLanguage, 128);
   if (data.prompts !== undefined) result.prompts = list(data.prompts, 256, item => {
     const p = fields(item, ["name", "text"]);
-    return { name: text(p.name, 256), text: text(p.text, 65536) };
+    requireValid(typeof p.text==="string");
+    text(p.text.replace(/[\r\n\t]/g," "),65536);
+    return { name: text(p.name, 256), text:p.text };
   });
   if (data.glossary !== undefined) result.glossary = list(data.glossary, 10000, item => {
     const g = fields(item, ["source", "target"]);

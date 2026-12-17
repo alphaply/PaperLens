@@ -4,7 +4,12 @@ import { modelAddress, modelAddressHint } from "./modelAddress";
 
 export type Saved = Omit<Profile, "apiKey">;
 export type Task = "translate" | "chat" | "image";
-export type Settings = TranslationPrefs & { profiles: Saved[]; tasks: Partial<Record<Task, string>> };
+export type Prompt = { name: string; text: string };
+export type Settings = TranslationPrefs & {
+  prompts?: Prompt[];
+  profiles: Saved[];
+  tasks: Partial<Record<Task, string>>;
+};
 const pref = "extensions.paperlens.config.v1";
 const host = "chrome://zotero";
 const realm = (id: string) => "PaperLens API " + id;
@@ -61,6 +66,7 @@ export function writeSettings(config: Settings) {
     pref,
     JSON.stringify({
       profiles,
+      prompts: config.prompts?.map(({ name, text }) => ({ name, text })),
       translationEffort: config.translationEffort,
       selectionThinking: config.selectionThinking,
       tasks: { translate: translate || undefined, chat: chat || undefined, image: image || undefined },
@@ -125,6 +131,16 @@ export function removeProfile(id: string) {
     if (config.tasks[task] === id) delete config.tasks[task];
   }
   writeSettings(config);
+}
+let commandRequest = false;
+export function openCommandSettings() {
+  commandRequest = true;
+  openSettings();
+}
+export function initialSettingsPage() {
+  const page = commandRequest ? "commands" : "models";
+  commandRequest = false;
+  return page;
 }
 export function openSettings() {
   if (Zotero.Utilities?.Internal?.openPreferences)

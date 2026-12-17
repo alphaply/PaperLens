@@ -355,10 +355,22 @@ test("改址须单独确认，新增、改址、改模型与自动价均不继�
   assert.match(ui.refresh[0][1]!, /新增/);
 });
 
+test("自定义指令支持跨设备预览、换行与拉取，保留本机价格",async t=>{
+ const ui=setup(t);ui.login();
+ const prompts=[{name:"核对依据",text:"第一行\n第二行 {{title}}"}];
+ ui.seed({...remote,prompts});
+ await ui.click("预览并拉取");
+ assert.match(ui.text(),/核对依据/);
+ await ui.click("确认拉取并替换本机配置");
+ const saved=JSON.parse(ui.prefs.get(configKey)!);
+ assert.deepEqual(saved.prompts,prompts);
+ assert.deepEqual(saved.profiles[0].price,manual)
+});
+
 test("不支持的远端字段（包括空列表）禁止双向有损覆盖", async t => {
   const ui = setup(t);
   ui.login();
-  for (const fields of [{ prompts: [{ name: "测试", text: "内容" }] }, { glossary: [] }, { targetLanguage: "zh" }]) {
+  for (const fields of [{ glossary: [] }, { targetLanguage: "zh" }]) {
     ui.seed({ ...remote, ...fields });
     for (const mode of ["预览并上传", "预览并拉取"]) {
       await ui.click(mode);

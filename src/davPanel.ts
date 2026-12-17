@@ -37,7 +37,7 @@ function rememberedConnection() {
 }
 
 function supported(data: SyncSettings) {
-  return data.prompts === undefined && data.glossary === undefined && data.targetLanguage === undefined;
+  return data.glossary === undefined && data.targetLanguage === undefined;
 }
 
 function current(signature: string) {
@@ -57,7 +57,7 @@ function mergeLocal(local: Settings, incoming: SyncSettings): Settings {
     const { input, output, cached, source, updatedAt } = price;
     return { ...p, price: { input, output, cached, source, updatedAt } };
   });
-  return { profiles, tasks: incoming.tasks,
+  return { profiles, tasks: incoming.tasks, prompts:incoming.prompts,
     translationEffort: incoming.translationEffort, selectionThinking: incoming.selectionThinking };
 }
 
@@ -152,6 +152,8 @@ function showDiff(parent: HTMLElement, local: SyncSettings, other: SyncSettings 
   const display = (data?: SyncSettings) => data ? "选文思考 · " + displayLabels[data.selectionThinking ?? "collapsed"] : "";
   pair(effort(local), effort(other));
   pair(display(local), display(other));
+  const describePrompts=(data?:SyncSettings)=>data?.prompts?.map((p,i)=>(i+1)+" · "+p.name+"\n"+p.text).join("\n\n")||"";
+  if (local.prompts||other?.prompts) pair(describePrompts(local),describePrompts(other));
   const changed = other?.profiles.filter(p => diff?.needsCredentials.includes(p.id)) ?? [];
   if (changed.length) {
     el(parent, "div", "若采用" + label + "，以下模型为新增或地址已变。请核对地址，在本机重新配置 API Key。\n" +
@@ -165,7 +167,7 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
   const panel = el(container, "section", "", "pl-dav");
   el(panel, "style", davStyles);
   el(panel, "h3", "WebDAV · 手动同步配置");
-  el(panel, "div", "只同步已保存的模型与任务分工，不上传密钥或密码。", "pl-meta");
+  el(panel, "div", "同步已保存的模型、任务分工和自定义指令。指令是明文，请勿填写密钥。", "pl-meta");
   const controls = el(panel, "fieldset");
   const saved = rememberedConnection();
   function field(title: string, hint: string, value = "", type = "text") {
@@ -232,7 +234,7 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
   el(help, "summary", "同步范围与连接说明");
   const destination = el(help, "div", "", "pl-text pl-meta");
   el(help, "div", "填写已有父目录，首次可创建 PaperLens 子目录。修改地址或用户名会清空密码。", "pl-meta");
-  el(help, "div", "同步模型名称、ID、地址、能力、上下文窗口、Effort、任务分工、翻译推理与选文展示偏好。单价、对话、图片、缓存和统计留在本机，不改动文库或附件同步。", "pl-meta");
+  el(help, "div", "同步模型名称、ID、地址、能力、上下文窗口、Effort、任务分工、翻译推理、选文展示偏好与自定义指令。单价、对话、图片、缓存和统计留在本机，不改动文库或附件同步。", "pl-meta");
   el(help, "div", "测试和预览只读。拉取前自动备份。上传前会创建并删除临时文件以验证条件写入，验证失败则只读，中断可能留下临时文件。", "pl-meta");
   let active: AbortController | undefined;
   let probeFailed = false;
@@ -362,7 +364,7 @@ export function davPanel(container: HTMLElement, runtime: Runtime, refresh: Refr
 
   function unsupported() {
     note.className = "pl-meta pl-error";
-    return "包含本机暂不支持的目标语言、提示词或术语表。为避免丢失内容，已阻止覆盖，请升级后再试。";
+    return "包含本机暂不支持的目标语言或术语表。为避免丢失内容，已阻止覆盖，请升级后再试。";
   }
 
   const draftWarning = "请先保存或放弃模型修改，再确认同步。";

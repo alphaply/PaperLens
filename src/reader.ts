@@ -1,3 +1,4 @@
+import { previewNote as saveReading } from "./notebook";
 import { cancellable } from "./ai/transport";
 import { instructions } from "./batch";
 import { ReaderToolbars } from "./toolbar";
@@ -6,7 +7,7 @@ import { documentID, selectedPosition } from "./annotations";
 import { changed, mountChat, type ReadingTab } from "./chat";
 import { thinkingPreview } from "./thinking";
 import { Notice, choose, hydrate, openSettings, problem, settings } from "./config";
-import { Sessions, type Selection, type Turn } from "./session";
+import { type Selection, type Turn } from "./session";
 import type { Runtime } from "./runtime";
 import { action, copyText, icon, readingRoot } from "./readingView";
 import { markdown } from "./markdown";
@@ -22,13 +23,16 @@ export type ReaderEvent = {
   };
 };
 export class Readers {
-  sessions = new Sessions();
+  get sessions() {
+    return this.runtime.sessions;
+  }
   docks = new Map<
     HTMLElement,
     { itemID: number; dock: ReturnType<typeof attachDock>; view: ReturnType<typeof mountChat> }
   >();
   nodes = new Set<WeakRef<HTMLElement>>();
   answers = new Map<Node, () => void>();
+  private pinned = new Map<Node, () => void>();
   private bars = new ReaderToolbars(
     (reader, mode) => this.reveal(reader, mode, true),
     (reader) => {
@@ -40,12 +44,14 @@ export class Readers {
   constructor(public runtime: Runtime) {}
   mount(host: HTMLElement, reader: ReaderHost, dock?: ReturnType<typeof attachDock>) {
     const item = Zotero.Items.get(reader.itemID);
+    const state = this.sessions.get(item);
+    if (!state.book?.loading) void state.book?.checkAttachment();
     return mountChat(
       host,
       this.runtime,
       reader,
       item,
-      this.sessions.get(item),
+      state,
       dock?.expand,
       dock
         ? () => {
@@ -142,19 +148,34 @@ export class Readers {
         return false;
       }
     };
-    const transfer = (note: HTMLElement, result?: Turn, endpoint?: string) => {
+    const transfer = (
+      note: HTMLElement,
+      result?: Turn,
+      endpoint?: string,
+      complete?: () => void,
+    ): boolean => {
       if (!valid()) {
         note.textContent = "附件已切换。";
         return false;
       }
       const state = this.sessions.get(Zotero.Items.get(id));
+      if (state.book?.loading) {
+        note.textContent = "正在载入本机历史…";
+        void state.book.ready.then(() => {
+          if (valid() && !this.runtime.stopped && note.isConnected) {
+            note.textContent = "";
+            if (transfer(note, result, endpoint)) complete?.();
+          }
+        });
+        return false;
+      }
       if (state.active) {
         note.textContent = "请先停止侧栏任务。";
         return false;
       }
       if (result && endpoint) {
         if (state.endpoint && state.endpoint !== endpoint) {
-          note.textContent = "侧栏使用其他服务，请先清空对话。";
+          note.textContent = "侧栏使用其他服务，请在侧栏点 ＋ 新建会话。";
           return false;
         }
         state.turns.push(result);
@@ -192,6 +213,7 @@ export class Readers {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const started = Date.now();
       const close = () => {
+        if (this.pinned.get(key) === close) this.pinned.delete(key);
         doc.defaultView?.removeEventListener("unload", close);
         pending = false;
         clearTimeout(timer);
@@ -201,9 +223,68 @@ export class Readers {
       };
       this.answers.set(key, close);
       doc.defaultView?.addEventListener("unload", close, { once: true });
+      const pin = action(head, "pin", "固定结果", () => {
+        if (this.pinned.get(key) === close) {
+          this.pinned.delete(key);
+          this.answers.get(key)?.();
+          this.answers.set(key, close);
+          pin.setAttribute("aria-pressed", "false");
+          pin.title = "固定结果";
+        } else {
+          this.pinned.get(key)?.();
+          this.pinned.set(key, close);
+          this.answers.delete(key);
+          pin.setAttribute("aria-pressed", "true");
+          pin.title = "取消固定";
+        }
+      });
+      pin.setAttribute("aria-pressed", "false");
+      const move = (left: number, top: number) => {
+        layer.style.right = "auto";
+        layer.style.left =
+          Math.max(0, Math.min(left, (doc.defaultView?.innerWidth ?? 800) - layer.offsetWidth)) + "px";
+        layer.style.top =
+          Math.max(
+            0,
+            Math.min(top, (doc.defaultView?.innerHeight ?? 600) - Math.min(120, layer.offsetHeight)),
+          ) + "px";
+      };
+      if (this.pinned.has(key)) {
+        layer.style.left = "3vw";
+        layer.style.right = "auto";
+        layer.style.top = "14vh";
+      } else {
+        const r = doc.defaultView?.getSelection?.();
+        if (r?.rangeCount) {
+          const rect = r.getRangeAt(0).getBoundingClientRect?.();
+          if (rect && rect.left > (doc.defaultView?.innerWidth ?? 900) / 2) {
+            layer.style.left = "3vw";
+            layer.style.right = "auto";
+          }
+        }
+      }
+      head.onpointerdown = (e) => {
+        if (e.button !== 0 || (e.target as Element)?.closest?.("button")) return;
+        const r = layer.getBoundingClientRect(),
+          x = e.clientX - r.left,
+          y = e.clientY - r.top;
+        head.setPointerCapture(e.pointerId);
+        head.onpointermove = (ev) => move(ev.clientX - x, ev.clientY - y);
+        head.onlostpointercapture = () => {
+          head.onpointermove = null;
+        };
+      };
+      const compare = button(head, "对照", () => {
+        raw.hidden = !raw.hidden;
+        compare.setAttribute("aria-pressed", String(!raw.hidden));
+        compare.textContent = raw.hidden ? "对照" : "隐藏原文";
+      });
+      compare.title = "原文与结果对照";
       const copy = action(head, "copy", "复制结果", () => copyText(answer, note));
       copy.disabled = true;
       action(head, "close", "关闭结果", close);
+      const raw = el(layer, "div", text, "pl-original");
+      raw.hidden = true;
       const body = el(layer, "div", "", "pl-result pl-text");
       body.tabIndex = 0;
       const foot = el(layer, "div", "", "pl-foot");
@@ -241,7 +322,7 @@ export class Readers {
       const stop = button(foot, "停止", () => c.abort());
       const follow = button(foot, "送到侧栏", () => {
         if (pending) return;
-        if (transfer(note, result, selected.baseURL)) close();
+        if (transfer(note, result, selected.baseURL, close)) close();
       });
       follow.hidden = true;
       const review = button(foot, "预览批注", async () => {
@@ -267,6 +348,50 @@ export class Readers {
         }
       });
       review.hidden = true;
+      const retry = button(foot, "重试", () => {
+        if (valid()) {
+          close();
+          void request(title);
+        } else note.textContent = "附件已切换。";
+      });
+      const save = button(foot, "存笔记", () => {
+        if (result && valid())
+          saveReading(
+            doc,
+            Zotero.Items.get(id),
+            "选文" + title,
+            "> " + text + "\n\n" + result.answer,
+            result.sources,
+          );
+        else note.textContent = "请重新划选原文。";
+      });
+      const ask = button(foot, "引用追问", () => {
+        if (!valid() || !result) return;
+        const sel = doc.defaultView?.getSelection?.();
+        const piece =
+          sel?.anchorNode && sel.focusNode && body.contains(sel.anchorNode) && body.contains(sel.focusNode)
+            ? String(sel).trim()
+            : "";
+        const state = this.sessions.get(Zotero.Items.get(id));
+        if (state.active || state.book?.loading) {
+          note.textContent = "请等待侧栏任务完成。";
+          return;
+        }
+        if (state.endpoint && state.endpoint !== selected.baseURL) {
+          note.textContent = "请先在侧栏新建会话。";
+          return;
+        }
+        state.endpoint = selected.baseURL;
+        state.draft = state.generatedDraft =
+          (state.draft ? state.draft + "\n" : "") + "> " + (piece || result.answer) + "\n";
+        state.search = undefined;
+        state.selection = selection;
+        changed(state);
+        this.reveal(reader, "chat");
+        close();
+      });
+      ask.onmousedown = (e) => e.preventDefault();
+      retry.hidden = ask.hidden = save.hidden = true;
       imeGuard(layer, (e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
@@ -316,6 +441,10 @@ export class Readers {
         answer = response.text;
         note.textContent = describe(response.usage);
         result = {
+          at: Date.now(),
+          modelName: selected.name,
+          selected: selection,
+          input: "选文" + title,
           question: text,
           answer,
           sources: source ? [source] : [],
@@ -345,6 +474,8 @@ export class Readers {
           copy.disabled = !answer;
           stop.hidden = true;
           follow.hidden = false;
+          retry.hidden = false;
+          ask.hidden = save.hidden = !result;
           review.hidden = !result || !source || !original;
         }
       }
@@ -352,6 +483,7 @@ export class Readers {
   };
   unload(doc: Document) {
     this.bars.unload(doc);
+    for (const [key, close] of this.pinned) if (key === doc || key.ownerDocument === doc) close();
     for (const [key, close] of this.answers) if (key === doc || key.ownerDocument === doc) close();
     for (const [frame, { dock }] of this.docks) if (frame.ownerDocument === doc) dock.destroy();
   }
@@ -359,9 +491,10 @@ export class Readers {
     this.bars.dispose();
     for (const state of this.sessions.all.values()) state.active?.abort();
     for (const close of this.answers.values()) close();
+    for (const close of this.pinned.values()) close();
     for (const { dock } of this.docks.values()) dock.destroy();
     for (const ref of this.nodes) ref.deref()?.remove();
-    this.sessions.all.clear();
+    this.sessions.close();
     this.nodes.clear();
   }
 }

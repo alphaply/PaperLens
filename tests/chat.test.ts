@@ -245,6 +245,192 @@ test("context ring uses an exact arc, keyboard disclosure, live breakdown and a 
   readers.dispose();
   await runtime.stop();
 });
+test("current-page shortcut bypasses search and other pages, retaining the typed draft", async () => {
+  const { host, reader, readers, runtime, type, click, state } = setup();
+  const read: number[] = [];
+  reader._internalReader = {
+    _primaryView: {
+      _iframeWindow: {
+        PDFViewerApplication: {
+          pdfViewer: { currentPageNumber: 2 },
+          pdfDocument: {
+            numPages: 4,
+            getPageData: async ({ pageIndex }: any) => {
+              read.push(pageIndex);
+              return { chars: [{ c: "Study group measured for eight weeks in the exercise." }] };
+            },
+          },
+        },
+      },
+    },
+  };
+  const dispose = readers.mount(host, reader);
+  let sent = "";
+  runtime.ask = async (_, messages) => {
+    sent = JSON.stringify(messages);
+    return { text: "答案", usage };
+  };
+  type("saved draft");
+  click("本次联网搜索");
+  host.querySelectorAll<HTMLButtonElement>(".pl-prompt")[1].click();
+  await tick();
+  assert.deepEqual(read, [1]);
+  assert.match(sent, /Study group/);
+  assert.doesNotMatch(sent, /saved draft/);
+  assert.equal(state.draft, "saved draft");
+  assert.equal(state.turns.length, 1);
+  assert.equal(state.search, "Tavily");
+  assert.deepEqual(
+    state.turns[0].sources.map((s) => s.pageIndex),
+    [1],
+  );
+  dispose();
+  readers.dispose();
+  await runtime.stop();
+});
+test("slash commands insert a custom template without sending or losing earlier text", async () => {
+  const { host, reader, readers, runtime, type, config, state, window, click } = setup();
+  Object.assign(config, { prompts: [{ name: "核对标题", text: "文献 {{title}}" }] });
+  const release = readers.mount(host, reader);
+  let sent = 0;
+  runtime.ask = async () => {
+    sent++;
+    return { text: "ok", usage };
+  };
+  const area = host.querySelector("textarea")!;
+  type("已有草稿\n/核对标");
+  assert.ok(!host.querySelector<HTMLElement>(".pl-palette")!.hidden);
+  area.dispatchEvent(Object.assign(new window.Event("keydown"), { key: "Enter" }));
+  assert.equal(state.draft, "已有草稿\n文献 Synthetic title");
+  click("本次联网搜索");
+  click("发送");
+  await tick();
+  assert.match(state.notice!, /手填/);
+  assert.equal(sent, 0);
+  release();
+  readers.dispose();
+  await runtime.stop();
+});
+test("retry keeps prior versions, branches protect drafts, history picker restores threads", async () => {
+  const { host, reader, readers, runtime, type, click, state, window } = setup();
+  state.autoRead = false;
+  const release = readers.mount(host, reader);
+  let id = 0;
+  runtime.ask = async () => ({ text: "Answer " + ++id, usage });
+  type("Question");
+  click("发送");
+  await tick();
+  type("draft");
+  click("回答操作");
+  click("重新生成");
+  await tick();
+  assert.equal(state.turns.length, 1);
+  assert.equal(state.turns[0].answer, "Answer 2");
+  assert.equal(state.turns[0].alternatives?.[0].answer, "Answer 1");
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="回答版本"]')!;
+  select.value = "0";
+  select.dispatchEvent(new window.Event("change"));
+  assert.equal(state.turns[0].answer, "Answer 1");
+  click("回答操作");
+  click("从此处分支");
+  assert.equal(state.turns[0].answer, "Answer 1");
+  assert.equal(state.draft, "");
+  click("会话历史");
+  click("Question", host.querySelector(".pl-history")!);
+  assert.equal(state.draft, "draft");
+  click("会话历史");
+  click("新建临时会话");
+  assert.ok(state.temporary);
+  assert.equal(host.querySelectorAll(".pl-flow article").length, 0);
+  release();
+  readers.dispose();
+  await runtime.stop();
+});
+test("pinned selection survives another translation and cleanup removes both", async () => {
+  const { reader, readers, runtime, click, event, document } = setup();
+  runtime.ask = async () => ({ text: "New answer", usage });
+  readers.selection(event);
+  click("翻译");
+  await tick();
+  click("固定结果");
+  click("对照");
+  assert.equal(document.querySelector<HTMLElement>(".pl-original")!.hidden, false);
+  click("解释");
+  await tick();
+  assert.equal(document.querySelectorAll(".pl-answer").length, 2);
+  readers.dispose();
+  await runtime.stop();
+  assert.equal(document.querySelectorAll(".pl-answer").length, 0);
+});
+
+test("matching an exact quote navigates to the verified coordinates, while unknown page claims stay unlinked", async () => {
+  const { reader, readers, runtime, host, state, click } = setup();
+  const quote = "This study enrolled 96 patients.";
+  const chars = Array.from(quote, (c, i) => ({ c, rect: [10 + i * 5, 500, 15 + i * 5, 510] }));
+  reader._internalReader = {
+    _primaryView: {
+      _iframeWindow: {
+        PDFViewerApplication: {
+          pdfViewer: { currentPageNumber: 1 },
+          pdfDocument: { numPages: 2, getPageData: async () => ({ chars, viewBox: [0, 0, 600, 800] }) },
+        },
+      },
+    },
+  };
+  let location: any;
+  reader.navigate = async (loc) => {
+    location = loc;
+  };
+  state.turns.push({
+    question: "核对",
+    answer: "第 7 页「" + quote + "」",
+    sources: [{ pageIndex: 0 }],
+    done: true,
+    rounds: [],
+    tools: [],
+  });
+  const dispose = readers.mount(host, reader);
+  assert.match(host.querySelector(".pl-caution:not([hidden])")!.textContent!, /未发送第 7 页/);
+  click("核对原句 · 1");
+  await tick();
+  click("已匹配原句 · 第 1 页");
+  assert.equal(location.pageIndex, 0);
+  assert.ok(location.position.rects.length);
+  dispose();
+  readers.dispose();
+  await runtime.stop();
+});
+test("two mounted views of one item remove the same turn and keep their drafts", async () => {
+  const { reader, readers, runtime, document, host, state, click, window, type } = setup();
+  const twin = document.createElement("div");
+  document.body.append(twin);
+  state.turns.push(
+    ...["first", "second"].map((answer) => ({
+      question: "问",
+      answer,
+      sources: [],
+      done: true,
+      rounds: [],
+      tools: [],
+    })),
+  );
+  const a = readers.mount(host, reader),
+    b = readers.mount(twin, reader);
+  type("do not remove");
+  window.confirm = () => true;
+  click("回答操作", host);
+  click("删除本轮", host);
+  for (const panel of [host, twin]) {
+    assert.equal(panel.querySelectorAll(".pl-flow article").length, 1);
+    assert.equal(panel.querySelector(".pl-markdown")!.textContent, "second");
+    assert.equal(panel.querySelector("textarea")!.value, "do not remove");
+  }
+  a();
+  b();
+  readers.dispose();
+  await runtime.stop();
+});
+
 test("one-shot web opt-in sends only trimmed typed query, locks shared draft, shows sources, supports cancellation and clear", async (t) => {
   const { window, document, host, state, reader, readers, runtime, click, type, urls, pages, config } =
     setup();
@@ -1431,8 +1617,9 @@ test("thought-only SSE length and disconnect leave no result, preserve reported 
     assert.equal(document.querySelector(".pl-result")!.textContent, "");
     assert.ok(document.querySelector<HTMLButtonElement>('.pl-answer [aria-label="复制结果"]')!.disabled);
     assert.ok(
-      Array.from(document.querySelectorAll<HTMLButtonElement>(".pl-foot button")).find((b) => b.textContent === "预览批注")!
-        .hidden,
+      Array.from(document.querySelectorAll<HTMLButtonElement>(".pl-foot button")).find(
+        (b) => b.textContent === "预览批注",
+      )!.hidden,
     );
   }
   assert.equal(runtime.ledger.rows.length, 1);

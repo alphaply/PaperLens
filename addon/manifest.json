@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "纸镜 PaperLens",
-  "version": "0.4.2",
-  "description": "中文标题与摘要批量翻译、PDF 自动阅读和图文问答、可选联网搜索",
+  "version": "0.5.0",
+  "description": "PDF 精读与多会话问答、划词翻译、原句核对、阅读笔记与文献对比",
   "icons": {
     "48": "icon.svg",
     "96": "icon.svg"

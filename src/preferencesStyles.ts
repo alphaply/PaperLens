@@ -1,6 +1,6 @@
 export const preferencesStyles = `
 .pl-root.pl-prefs {
-  container: paperlens / inline-size; width:100%; max-width:680px;
+  container: paperlens / inline-size; width:100%; max-width:880px;
   box-sizing:border-box; padding:0 16px 16px; margin-inline:auto;
   --pl-muted:var(--fill-secondary,color-mix(in srgb,currentColor 72%,transparent));
   --pl-risk:#915609; color-scheme:light dark;
@@ -103,6 +103,25 @@ export const preferencesStyles = `
 .pl-root.pl-prefs .pl-total {font-size:13px; color:inherit; margin-bottom:16px}
 .pl-root.pl-prefs .pl-rounds {max-height:260px; overflow:auto; font-variant-numeric:tabular-nums}
 .pl-root.pl-prefs .pl-rounds > div {border-bottom:1px solid var(--pl-border); padding-block:8px}
+.pl-root.pl-prefs .pl-prefs-layout{display:grid;grid-template-columns:124px minmax(0,1fr);gap:20px;align-items:start}
+.pl-prefs-layout>div{min-width:0}
+.pl-root.pl-prefs .pl-settings-nav{padding:12px 0;position:sticky;top:0}
+.pl-root.pl-prefs .pl-settings-nav .pl-tabs{display:grid;border:0;gap:3px}
+.pl-root.pl-prefs .pl-tabs button[role=tab]{justify-content:start;border:0;padding:6px 12px;border-radius:6px}
+.pl-root.pl-prefs .pl-tabs button[aria-selected=true]{background:var(--pl-subtle);color:var(--pl-accent)}
+.pl-root.pl-prefs .pl-nav-picker{display:none}
+.pl-root.pl-prefs .pl-command-items{margin:10px 0;max-height:320px;overflow:auto}
+.pl-root.pl-prefs .pl-command-items .pl-row{gap:4px;padding-block:6px;border-bottom:1px solid var(--pl-border)}
+.pl-root.pl-prefs .pl-command-items button{border:0;padding-inline:4px;font-size:12px;height:28px;min-height:28px}
+.pl-root.pl-prefs #pl-panel-commands textarea{margin-top:10px;resize:vertical;max-height:240px}
+.pl-root.pl-prefs :is(#pl-panel-commands,#pl-panel-reading) .pl-row{margin-block:8px}
+.pl-root.pl-prefs h3{font-size:14px;margin:0 0 12px}
+@container paperlens (max-width:620px){
+ .pl-root.pl-prefs .pl-prefs-layout{display:block}
+ .pl-root.pl-prefs .pl-settings-nav{position:static;padding:0}
+ .pl-root.pl-prefs .pl-settings-nav .pl-tabs{display:none}
+ .pl-root.pl-prefs .pl-nav-picker{display:block}
+}
 @container paperlens (max-width:440px) {
   .pl-root.pl-prefs .pl-tabs {gap:12px}
   .pl-root.pl-prefs .pl-tabs button {font-size:12px; padding-inline:0}

@@ -1,6 +1,6 @@
 import { build } from "esbuild";
-import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { version } from "./package.mjs";
 import { join } from "node:path";
 
 // Standalone interactive demo. The real components use synthetic objects only.
@@ -21,6 +21,7 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
           },
         ],
         tasks: {},
+        prompts: [{ name: "检查样本", text: "请检查《{{title}}》的样本是否具有代表性。" }],
         selectionThinking: "expanded",
       }),
     ],
@@ -79,7 +80,7 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
   const result = [
     "## 主要发现",
     "在这组模拟数据中，**睡眠时长**与工作记忆成绩呈正相关。",
-    "- 样本量为 240 人，观察周期为 8 周。",
+    "- 样本量为 240 人，观察周期为 8 周。原句「We followed 240 participants for eight weeks.」",
     "- 两组的基线差异已纳入分析。",
     "| 分组 | 记忆成绩 |",
     "| --- | --- |",
@@ -103,6 +104,14 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
         getFullText: async () => ({
           text: "We followed 240 participants for eight weeks. Mean working memory scores were 71.2 and 78.6. Self-reported sleep may introduce measurement error.",
         }),
+      },
+      Item: class {
+        setNote(text) {
+          this.text = text;
+        }
+        async saveTx() {
+          document.getElementById("jump").textContent = "模拟笔记已保存 · " + this.text.length + " 字符";
+        }
       },
       Items: { get: (id) => items[id - 1], getByLibraryAndKey: () => undefined },
       DataObjectUtilities: { generateKey: () => "DEMO" + String(++number).padStart(4, "0") },
@@ -306,12 +315,12 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
   const normalConfirm = window.confirm;
   function show(page) {
     document.querySelector('.pl-answer [aria-label="关闭结果"]')?.click();
-    settings.hidden = !["prefs", "tasks", "detail"].includes(page);
+    settings.hidden = !["prefs", "tasks", "detail", "commands", "reading"].includes(page);
     host.hidden = !settings.hidden;
     if (!settings.hidden) {
       settings.replaceChildren();
       if (page === "detail") detail(settings, items[0], runtime);
-      else preferences(settings, runtime, undefined, "", page === "tasks" ? "tasks" : "models");
+      else preferences(settings, runtime, undefined, "", page === "prefs" ? "models" : page);
       return;
     }
     reader.itemID = page === "empty" ? 1 : 2;
@@ -338,6 +347,7 @@ function demo({ Readers, Runtime, batch, preferences, research, detail }) {
           compressed: false,
         },
       });
+    for (const update of state.observers) update();
     const mode = ["outline", "notes"].includes(page) ? page : "chat";
     readers.reveal(reader, mode);
     if (mode !== "chat") {
@@ -390,12 +400,13 @@ const built = await build({
   format: "iife",
   target: "es2022",
 });
-const path = join(tmpdir(), "paperlens-0.4.2-preview.html");
+mkdirSync("dist", { recursive: true });
+const path = join("dist", "PaperLens-" + version + "-preview.html");
 writeFileSync(
   path,
   `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'">
-<title>纸镜 0.4.2 · 离线预览</title>
+<title>纸镜 ${version} · 离线预览</title>
 <style>:root:has(.pl-mini) :is(button,progress){height:26px!important;max-height:26px!important}nav button{height:auto!important;max-height:none!important}:root{color-scheme:light dark}body{font:14px system-ui;background:light-dark(#eef1f7,#18191b);margin:12px}nav,#tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px}nav button{padding:5px 10px}[hidden]{display:none!important}#preview{display:flex;height:calc(100vh - 180px);min-height:320px;border:1px solid #80808044;background:Canvas;overflow:hidden}#paper{flex:1;min-width:0;overflow:auto;background:light-dark(#dde1e6,#23252b);box-sizing:border-box}
 #preview[hidden],body:has(#preview[hidden]) #tools{display:none!important}
 #paper .toolbar{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;box-sizing:border-box;padding:0 4px 0 8px;height:41px;border-bottom:1px solid #8884;background:light-dark(#f7f8fa,#282a2e);font:14px system-ui;color:light-dark(#474b51,#d9dce2);z-index:2}
@@ -408,10 +419,10 @@ writeFileSync(
 #paper .toolbar .plugin{font:bold 10px system-ui;color:#d3444e;padding:4px}
 #paper.narrow .toolbar{max-width:350px}
 #paper article{max-width:640px;margin:18px auto;padding:clamp(18px,4vw,64px);background:Canvas;font:17px/1.65 Georgia,serif}#paper small{font:12px system-ui;color:light-dark(#2863d6,#94baff)}#paper h1{font-size:1.85em;line-height:1.24}#paper h2{font-size:1.2em}#paper figure{display:grid;gap:12px;margin:25px 0}#paper figure b{color:white;background:#2863d6;padding:5px 12px}#settings{max-width:680px;margin:auto}#settings>.pl-root{background:Canvas;padding:15px;border-radius:15px}</style>
-<nav>模拟数据 · 离线预览 <button data-page="empty">对话</button><button data-page="example">回答示例</button>
+<nav>纸镜 ${version} · 离线预览 <button data-page="empty">对话</button><button data-page="example">回答示例</button>
 <button data-page="outline">AI 大纲</button><button data-page="notes">AI 批注</button>
 <button id="narrow" aria-pressed="false">紧凑工具栏</button><button id="toast">后台提醒 · 限高 26px</button><button id="batch">批量任务</button>
-<button data-page="detail">空摘要详情</button><button id="empty-abstract">翻译原摘要</button><button data-work="summary">AI 中文摘要</button><button data-work="tags">AI 推荐标签</button><button data-work="compare">AI 文献对比</button><button data-page="tasks">任务分配</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
+<button data-page="detail">空摘要详情</button><button id="empty-abstract">翻译原摘要</button><button data-work="summary">AI 中文摘要</button><button data-work="tags">AI 推荐标签</button><button data-work="compare">AI 文献对比</button><button data-page="commands">快捷指令</button><button data-page="reading">阅读与历史</button><button data-page="tasks">任务分配</button><button data-page="prefs">设置</button>拖动分隔线调整宽度 · 双击恢复</nav>
 <div id="tools"><span id="jump">模拟 PDF · 第 2 / 4 页</span><span id="selection"></span><button id="stream">长选文流式翻译</button><small>模拟思考片段在正文到达时隐藏</small></div><div id="preview"><main id="paper">
 <div class="toolbar" data-tabstop="1">
 <div class="start" aria-hidden="true"><span>◧　−　＋　↔</span><span>2 / 4</span></div>

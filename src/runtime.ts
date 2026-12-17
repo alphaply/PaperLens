@@ -11,6 +11,7 @@ import {
 import { AIError } from "./ai/transport";
 import { Notice } from "./config";
 import { flushWrites } from "./library";
+import { Sessions } from "./history";
 import { Ledger } from "./usage";
 
 export function itemTool(item: PaperItem): Tool {
@@ -29,6 +30,7 @@ export function itemTool(item: PaperItem): Tool {
 }
 export class Runtime {
   ledger = new Ledger();
+  sessions = new Sessions();
   active = new Set<AbortController>();
   stopped = false;
   controller() {
@@ -44,7 +46,7 @@ export class Runtime {
     this.stopped = true;
     for (const c of this.active) c.abort();
     this.active.clear();
-    return Promise.all([this.ledger.flush(), flushWrites()]).then(() => {});
+    return Promise.all([this.ledger.flush(), this.sessions.flush(), flushWrites()]).then(() => {});
   }
   async invoke<T>(request: () => Promise<T>) {
     try {

@@ -1,4 +1,15 @@
-import { address, hydrate, Notice, problem, removeProfile, saveProfile, settings, type Task } from "./config";
+import { readingSettings, commandSettings } from "./commands";
+import {
+  initialSettingsPage,
+  address,
+  hydrate,
+  Notice,
+  problem,
+  removeProfile,
+  saveProfile,
+  settings,
+  type Task,
+} from "./config";
 import {
   displayLabels,
   effortLabels,
@@ -33,7 +44,7 @@ export function preferences(
   runtime: Runtime,
   selected?: string,
   result = "",
-  page: Pane = "models",
+  page: Pane = initialSettingsPage(),
 ) {
   host.replaceChildren();
   const container = root(host, "pl-prefs");
@@ -45,27 +56,27 @@ export function preferences(
   const id = saved?.id ?? Zotero.Utilities.randomString(16);
   const refresh = (next?: string, note = "") => preferences(host, runtime, next, note);
 
-  const nav = el(container, "div", "", "pl-settings-nav");
-  const main = el(container, "div");
+  const layout = el(container, "div", "", "pl-prefs-layout");
+  const nav = el(layout, "div", "", "pl-settings-nav");
+  const main = el(layout, "div");
   const { panels, show } = navigation(main, (next) => {
     page = next;
     if (next === "usage") stats();
+    if (next === "search") search.refresh();
   });
   nav.append(main.querySelector(".pl-tabs")!);
-  const search = searchSettings(container);
-  search.panel.hidden = true;
-  search.panel.id = "pl-panel-search";
-  const toggleSearch = button(nav, "联网搜索", () => {
-    const open = search.panel.hidden;
-    main.hidden = open;
-    nav.querySelector<HTMLElement>(".pl-tabs")!.hidden = open;
-    search.panel.hidden = !open;
-    toggleSearch.textContent = open ? "返回模型设置" : "联网搜索";
-    toggleSearch.setAttribute("aria-expanded", String(open));
-    if (open) search.refresh();
-  });
-  toggleSearch.setAttribute("aria-controls", search.panel.id);
-  toggleSearch.setAttribute("aria-expanded", "false");
+  nav.append(main.querySelector(".pl-nav-picker")!);
+  const search = searchSettings(panels.search);
+  button(panels.search, "返回模型设置", () => show("models"));
+  readingSettings(panels.reading, runtime);
+  const editor = commandSettings(
+    panels.commands,
+    () => {
+      if (active || syncing || dirty) throw new Notice("请先完成当前任务并保存或放弃模型修改。");
+      checkUnchanged();
+    },
+    () => preferences(host, runtime, saved?.id, "", "commands"),
+  );
   const form = el(panels.models, "fieldset");
   const taskForm = el(panels.tasks, "fieldset");
   const priceForm = el(panels.usage, "fieldset");
@@ -112,6 +123,10 @@ export function preferences(
   warning.classList.add("pl-error");
   function canLeave() {
     if (active || syncing) return false;
+    if (editor.dirty()) {
+      warning.textContent = "请先保存或取消快捷指令编辑。";
+      return false;
+    }
     if (dirty) warning.textContent = "请先保存或放弃模型修改，再切换、新增或删除配置。";
     return !dirty;
   }
@@ -186,7 +201,11 @@ export function preferences(
       parent,
       "放弃模型修改",
       () => {
-        if (!active && !syncing) preferences(host, runtime, saved?.id, "已放弃未保存的修改。", page);
+        if (!active && !syncing) {
+          if (editor.dirty() && !host.ownerDocument.defaultView?.confirm("同时放弃快捷指令的未保存修改？"))
+            return;
+          preferences(host, runtime, saved?.id, "已放弃未保存的修改。", page);
+        }
       },
       "pl-quiet",
     );
@@ -379,7 +398,7 @@ export function preferences(
   }
   describeDraft();
   const notices = { models: message, tasks: taskNote, usage: priceNote };
-  if (page !== "dav") notices[page].textContent = result;
+  if (page === "models" || page === "tasks" || page === "usage") notices[page].textContent = result;
 
   function read(skipRates = false): Profile {
     const baseURL = address(url.value);
@@ -416,6 +435,7 @@ export function preferences(
       async (signal) => {
         check(signal);
         checkUnchanged();
+        if (editor.dirty()) throw new Notice("请先保存或取消快捷指令编辑。");
         const translation = translationPrefs();
         const p = read();
         requireModel(p);
@@ -473,6 +493,7 @@ export function preferences(
   });
   let saving = false;
   function interlock() {
+    editor.form.disabled = !!active || syncing;
     for (const form of forms) form.disabled = !!active || syncing;
     for (const { line, busy, cancel } of cancellations) {
       line.hidden = (!active || saving) && !syncing;
@@ -531,7 +552,7 @@ export function preferences(
     }
   }
   davPanel(panels.dav, runtime, refresh, {
-    canReplace: () => !dirty && !active,
+    canReplace: () => !dirty && !active && !editor.dirty(),
     onBusy: (busy) => {
       syncing = busy;
       interlock();

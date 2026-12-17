@@ -1,3 +1,4 @@
+import { previewNote as saveReading } from "./notebook";
 import { choose, hydrate, Notice, problem } from "./config";
 import { noteInventory, documentID, previewNote, colors, writeNote, type Suggestion } from "./annotations";
 import {
@@ -145,6 +146,39 @@ export function studyView(
     el(head, "div", data.coverage, "pl-meta");
     if (!notes)
       action(head, "copy", "复制 Markdown", () => copyText(outlineMarkdown(data.sections), message));
+    const saveNote = button(head, "存笔记", () => {
+      try {
+        current();
+        const items = data.notes.filter((n) => n.selected || n.saved);
+        if (notes && !items.length) throw new Notice("请先勾选要保存的批注。");
+        const pages: number[] = [];
+        function collect(sections: Section[]) {
+          for (const s of sections) {
+            pages.push(s.page);
+            collect(s.children);
+          }
+        }
+        collect(data.sections);
+        const text = notes
+          ? items
+              .map((n) => {
+                pages.push(n.page);
+                return "## " + n.category + " · 第 " + n.page + " 页\n> " + n.quote + "\n" + n.comment;
+              })
+              .join("\n\n")
+          : outlineMarkdown(data.sections);
+        saveReading(
+          panel.ownerDocument,
+          item,
+          name,
+          text,
+          pages.map((n) => ({ pageIndex: n - 1 })),
+        );
+      } catch (e) {
+        message.textContent = problem(e);
+      }
+    });
+    saveNote.title = notes ? "将已勾选和已写入的批注整理为笔记" : "将整份大纲保存为笔记";
     action(head, "trash", "清除" + name, () => {
       if (active || !win?.confirm("清除本栏结果？已写入文库的批注会保留。")) return;
       data = { sections: [], notes: [], coverage: "", usage: [] };
@@ -158,6 +192,11 @@ export function studyView(
       el(use, "div", describe(sum(data.usage)));
     }
     if (!notes) {
+      const expand = button(head, "全部收起", () => {
+        const open = expand.textContent === "全部展开";
+        for (const d of results.querySelectorAll<HTMLDetailsElement>(".pl-section")) d.open = open;
+        expand.textContent = open ? "全部收起" : "全部展开";
+      });
       outline(results, data.sections);
       return;
     }
